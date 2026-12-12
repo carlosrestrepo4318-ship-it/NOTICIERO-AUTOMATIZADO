@@ -21,8 +21,14 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python guion.py
-      - name: guardar el guion
+      - name: crear la voz
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: python voz.py
+      - name: guardar el noticiero
         uses: actions/upload-artifact@v4
         with:
-          name: guion
-          path: guion.txt
+          name: noticiero
+          path: |
+            guion.txt
+            noticiero.mp3
