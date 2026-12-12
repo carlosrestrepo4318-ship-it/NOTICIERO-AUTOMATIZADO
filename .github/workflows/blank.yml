@@ -1,0 +1,13 @@
+name: noticiero automatizado
+on:
+  schedule:  
+      - cron: "0 12 * * *"
+  workflow_dispatch:
+jobs:
+  noticiero:
+    runs-on: ubuntu-latest
+    steps:
+      - name: descargar el proyecto
+        uses: actions/checkout@v4
+      - name: comprobar ejecucion
+        run: echo "el noticiero esta funcionando"
