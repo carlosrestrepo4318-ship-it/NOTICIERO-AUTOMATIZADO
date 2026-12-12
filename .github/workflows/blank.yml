@@ -1,13 +1,28 @@
 name: noticiero automatizado
+
 on:
-  schedule:  
-      - cron: "0 12 * * *"
+  schedule:
+    - cron: "0 12 * * *"
   workflow_dispatch:
+
 jobs:
   noticiero:
     runs-on: ubuntu-latest
     steps:
       - name: descargar el proyecto
         uses: actions/checkout@v4
-      - name: comprobar ejecucion
-        run: echo "el noticiero esta funcionando"
+      - name: preparar python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: instalar librerias
+        run: pip install feedparser requests
+      - name: escribir el guion
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python guion.py
+      - name: guardar el guion
+        uses: actions/upload-artifact@v4
+        with:
+          name: guion
+          path: guion.txt
