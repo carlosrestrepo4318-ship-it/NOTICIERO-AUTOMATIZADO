@@ -16,14 +16,16 @@ jobs:
         with:
           python-version: "3.12"
       - name: instalar librerias
-        run: pip install feedparser requests
+        run: |
+          pip install feedparser requests
+          which ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: escribir el guion
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python guion.py
       - name: crear la voz
         env:
-          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python voz.py
       - name: guardar el noticiero
         uses: actions/upload-artifact@v4
