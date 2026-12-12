@@ -1,7 +1,7 @@
 import os
 import requests
 
-VOZ_ID = os.environ.get("VOZ_ID", "JBFqnCBsd6RMkjVDRZzb")
+VOZ_ID = os.environ.get("VOZ_ID", "EXAVITQu4vr4xnSDxMaL")
 
 with open("guion.txt", encoding="utf-8") as f:
     texto = f.read()
