@@ -6,8 +6,8 @@ import subprocess
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
-GEMINI = os.environ["GEMINI_API_KEY"]
-PIXABAY = os.environ["PIXABAY_API_KEY"]
+GEMINI = os.environ["GEMINI_API_KEY"].strip()
+PIXABAY = os.environ["PIXABAY_API_KEY"].strip()
 ANCHO, ALTO = 1920, 1080
 NOMBRE = "NOTICIERO"
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
