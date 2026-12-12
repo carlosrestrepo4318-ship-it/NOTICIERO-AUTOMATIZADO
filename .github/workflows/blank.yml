@@ -18,7 +18,8 @@ jobs:
       - name: instalar librerias
         run: |
           pip install feedparser requests
-          which ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
       - name: escribir el guion
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
