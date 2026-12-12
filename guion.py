@@ -20,7 +20,7 @@ Escribe solo el texto que se va a leer, sin acotaciones.
 Titulares:
 {lista}"""
 
-modelo = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+modelo = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
 respuesta = requests.post(
     url,
