@@ -1,107 +1,231 @@
 import os
-import io
 import json
+import time
 import datetime
 import subprocess
+from zoneinfo import ZoneInfo
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
-GEMINI = os.environ["GEMINI_API_KEY"].strip()
-PIXABAY = os.environ["PIXABAY_API_KEY"].strip()
-ANCHO, ALTO = 1920, 1080
-NOMBRE = "NOTICIERO"
+GEMINI = os.environ["GEMINI_API_KEY"]
+PIXABAY = os.environ["PIXABAY_API_KEY"]
+ANCHO, ALTO, FPS = 1920, 1080, 30
+SEGUNDOS_POR_TOMA = 5
+FUENTE = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 
-with open("guion.txt", encoding="utf-8") as f:
-    guion = f.read()
 
-def pedir_palabras():
-    prompt = ("Lee este guion de noticiero y devuelve SOLO una lista JSON de 8 terminos "
-              "de busqueda en ingles, de 1 a 3 palabras cada uno, para buscar fotos "
-              "que ilustren las noticias en el mismo orden en que aparecen. "
-              "No uses nombres de personas.\n\n" + guion)
+def fuente(tamano):
+    try:
+        return ImageFont.truetype(FUENTE, tamano)
+    except Exception:
+        return ImageFont.load_default()
+
+
+def fecha_hoy():
+    hoy = datetime.datetime.now(ZoneInfo("America/Bogota"))
+    return f"{DIAS[hoy.weekday()].capitalize()} {hoy.day} de {MESES[hoy.month - 1]} de {hoy.year}"
+
+
+def duracion_audio():
+    salida = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1", "noticiero.mp3"],
+        capture_output=True, text=True)
+    return float(salida.stdout.strip())
+
+
+def dividir_guion(guion):
+    prompt = (
+        "Este es el guion de un noticiero colombiano. Divídelo en partes, en el mismo orden: "
+        "una para el saludo, una por cada noticia y una para la despedida. "
+        "Devuelve solo un JSON: una lista de objetos con estas claves: "
+        "\"titulo\": titular corto en español, de máximo 7 palabras "
+        "(para el saludo y la despedida pon \"NOTICIERO\"); "
+        "\"texto\": el texto exacto de esa parte, copiado del guion; "
+        "\"busquedas\": 4 búsquedas en inglés, de 1 a 3 palabras cada una, para encontrar "
+        "videos y fotos de stock en Pixabay que muestren lo que cuenta esa parte. "
+        "Usa cosas visibles y concretas, por ejemplo: \"soccer stadium\", \"hospital doctor\", "
+        "\"bogota city\", \"police car\", \"parliament\", \"smartphone\". "
+        "No uses nombres de personas. Entre todas las partes debe quedar el guion completo.\n\n"
+        "GUION:\n" + guion
+    )
     url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
-    try:
-        r = requests.post(url, headers={"x-goog-api-key": GEMINI}, timeout=120, json={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json"},
-        })
-        r.raise_for_status()
-        texto = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-        palabras = json.loads(texto)
-        if isinstance(palabras, list) and palabras:
-            return [str(p) for p in palabras][:8]
-    except Exception as e:
-        print("No se pudieron sacar palabras:", e)
-    return ["colombia city", "world news", "government", "economy",
-            "soccer", "stadium", "technology", "health"]
+    cuerpo = {"contents": [{"parts": [{"text": prompt}]}],
+              "generationConfig": {"responseMimeType": "application/json"}}
+    for intento in range(4):
+        try:
+            r = requests.post(url, params={"key": GEMINI}, json=cuerpo, timeout=180)
+            if r.status_code == 200:
+                texto = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                texto = texto.removeprefix("```json").removeprefix("```").removesuffix("```")
+                partes = json.loads(texto)
+                buenas = []
+                for p in partes:
+                    if p.get("texto") and p.get("busquedas"):
+                        buenas.append({"titulo": str(p.get("titulo") or "NOTICIERO"),
+                                       "texto": str(p["texto"]),
+                                       "busquedas": [str(b) for b in p["busquedas"]][:4]})
+                if buenas:
+                    return buenas
+            print("Gemini respondió", r.status_code, r.text[:300])
+        except Exception as error:
+            print("Error dividiendo el guion:", error)
+        time.sleep(30)
+    print("Uso búsquedas generales porque Gemini no respondió")
+    return [{"titulo": "NOTICIERO", "texto": guion,
+             "busquedas": ["news", "city", "world map", "people street"]}]
 
-def buscar_foto(palabra, usadas):
-    try:
-        r = requests.get("https://pixabay.com/api/", timeout=60, params={
-            "key": PIXABAY, "q": palabra, "image_type": "photo",
-            "orientation": "horizontal", "safesearch": "true", "per_page": 10,
-        })
-        r.raise_for_status()
-        for hit in r.json().get("hits", []):
-            enlace = hit.get("largeImageURL")
-            if enlace and enlace not in usadas:
-                return enlace
-    except Exception as e:
-        print("Error buscando foto de", palabra, ":", e)
+
+usados = set()
+resultados = {}
+
+
+def buscar(tipo, termino):
+    clave = (tipo, termino)
+    if clave not in resultados:
+        lista = []
+        try:
+            if tipo == "video":
+                r = requests.get("https://pixabay.com/api/videos/",
+                                 params={"key": PIXABAY, "q": termino, "safesearch": "true",
+                                         "per_page": 15}, timeout=30)
+                if r.status_code == 200:
+                    for h in r.json().get("hits", []):
+                        v = h.get("videos", {})
+                        enlace = (v.get("medium") or {}).get("url") or (v.get("small") or {}).get("url")
+                        if enlace:
+                            lista.append((h["id"], enlace))
+                else:
+                    print("Pixabay videos respondió", r.status_code, r.text[:200])
+            else:
+                r = requests.get("https://pixabay.com/api/",
+                                 params={"key": PIXABAY, "q": termino, "image_type": "photo",
+                                         "orientation": "horizontal", "safesearch": "true",
+                                         "per_page": 15}, timeout=30)
+                if r.status_code == 200:
+                    for h in r.json().get("hits", []):
+                        if h.get("largeImageURL"):
+                            lista.append((h["id"], h["largeImageURL"]))
+                else:
+                    print("Pixabay fotos respondió", r.status_code, r.text[:200])
+        except Exception as error:
+            print("Error buscando", termino, error)
+        resultados[clave] = lista
+    for identificador, enlace in resultados[clave]:
+        if (tipo, identificador) not in usados:
+            usados.add((tipo, identificador))
+            return enlace
     return None
 
-def fuente(tam):
-    ruta = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-    if os.path.exists(ruta):
-        return ImageFont.truetype(ruta, tam)
-    return ImageFont.load_default()
 
-hoy = datetime.datetime.utcnow() - datetime.timedelta(hours=5)
-fecha = f"{hoy.day} de {MESES[hoy.month - 1]} de {hoy.year}"
+def descargar(enlace, nombre):
+    try:
+        r = requests.get(enlace, timeout=180)
+        if r.status_code == 200 and len(r.content) > 1000:
+            with open(nombre, "wb") as archivo:
+                archivo.write(r.content)
+            return nombre
+    except Exception as error:
+        print("Error descargando:", error)
+    return None
 
-def preparar(img):
-    img = img.convert("RGB")
-    escala = max(ANCHO / img.width, ALTO / img.height)
-    img = img.resize((int(img.width * escala) + 1, int(img.height * escala) + 1))
-    x = (img.width - ANCHO) // 2
-    y = (img.height - ALTO) // 2
-    img = img.crop((x, y, x + ANCHO, y + ALTO))
-    capa = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
-    d = ImageDraw.Draw(capa)
-    d.rectangle([0, ALTO - 150, ANCHO, ALTO], fill=(10, 20, 60, 210))
-    d.rectangle([0, ALTO - 150, 25, ALTO], fill=(220, 30, 40, 255))
-    d.text((60, ALTO - 130), NOMBRE, font=fuente(60), fill="white")
-    d.text((62, ALTO - 60), fecha, font=fuente(34), fill=(220, 220, 220))
-    return Image.alpha_composite(img.convert("RGBA"), capa).convert("RGB")
 
-fotos, usadas = [], []
-for i, palabra in enumerate(pedir_palabras()):
-    enlace = buscar_foto(palabra, usadas)
-    if enlace:
-        usadas.append(enlace)
-        img = Image.open(io.BytesIO(requests.get(enlace, timeout=60).content))
+def rotulo(titulo, fecha, nombre):
+    img = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, ALTO - 190, ANCHO, ALTO], fill=(10, 36, 90, 230))
+    d.rectangle([0, ALTO - 190, ANCHO, ALTO - 182], fill=(200, 20, 40, 255))
+    d.rectangle([60, ALTO - 170, 330, ALTO - 120], fill=(200, 20, 40, 255))
+    d.text((80, ALTO - 165), "NOTICIERO", font=fuente(34), fill="white")
+    d.text((360, ALTO - 163), fecha, font=fuente(30), fill=(225, 225, 225))
+    texto = titulo.upper()
+    tamano = 56
+    letra = fuente(tamano)
+    while d.textlength(texto, font=letra) > ANCHO - 120 and tamano > 26:
+        tamano -= 2
+        letra = fuente(tamano)
+    d.text((60, ALTO - 105), texto, font=letra, fill="white")
+    img.save(nombre)
+
+
+def hacer_toma(numero, tipo, archivo, cuadros, capa):
+    salida = f"toma_{numero:03d}.mp4"
+    final = "[b][1:v]overlay=0:0,format=yuv420p[v]"
+    if tipo == "video":
+        entrada = ["-stream_loop", "-1", "-i", archivo]
+        filtro = (f"[0:v]scale={ANCHO}:{ALTO}:force_original_aspect_ratio=increase,"
+                  f"crop={ANCHO}:{ALTO},fps={FPS},setsar=1[b];" + final)
+    elif tipo == "foto":
+        entrada = ["-loop", "1", "-framerate", str(FPS), "-i", archivo]
+        filtro = (f"[0:v]scale=2400:1350:force_original_aspect_ratio=increase,crop=2400:1350,"
+                  f"zoompan=z='1+0.12*on/{cuadros}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                  f":d=1:s={ANCHO}x{ALTO}:fps={FPS},setsar=1[b];" + final)
     else:
-        img = Image.new("RGB", (ANCHO, ALTO), (15, 30, 80))
-    nombre = f"foto{i}.jpg"
-    preparar(img).save(nombre, quality=90)
-    fotos.append(nombre)
-    print("Foto", i, "lista:", palabra)
+        entrada = ["-f", "lavfi", "-i", f"color=c=0x0b2447:s={ANCHO}x{ALTO}:r={FPS}"]
+        filtro = "[0:v]setsar=1[b];" + final
+    comando = (["ffmpeg", "-y", "-loglevel", "error"] + entrada +
+               ["-i", capa, "-filter_complex", filtro, "-map", "[v]", "-an",
+                "-frames:v", str(cuadros), "-r", str(FPS),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", salida])
+    resultado = subprocess.run(comando, capture_output=True, text=True)
+    if resultado.returncode != 0:
+        print("Falló la toma", numero, tipo, resultado.stderr[-300:])
+        if tipo != "color":
+            return hacer_toma(numero, "color", None, cuadros, capa)
+        raise SystemExit("No se pudo crear la toma " + str(numero))
+    return salida
 
-duracion = float(subprocess.run(
-    ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-     "-of", "default=nw=1:nk=1", "noticiero.mp3"],
-    capture_output=True, text=True, check=True).stdout.strip())
 
-cada = duracion / len(fotos)
-with open("lista.txt", "w") as f:
-    for nombre in fotos:
-        f.write(f"file '{nombre}'\nduration {cada:.2f}\n")
-    f.write(f"file '{fotos[-1]}'\n")
+def conseguir_material(numero, busquedas, k):
+    preferido = "video" if k % 2 == 0 else "foto"
+    otro = "foto" if preferido == "video" else "video"
+    for i in range(len(busquedas)):
+        termino = busquedas[(k + i) % len(busquedas)]
+        for tipo in (preferido, otro):
+            enlace = buscar(tipo, termino)
+            if enlace:
+                extension = ".mp4" if tipo == "video" else ".jpg"
+                archivo = descargar(enlace, f"material_{numero:03d}{extension}")
+                if archivo:
+                    print(f"Toma {numero}: {tipo} de '{termino}'")
+                    return tipo, archivo
+    print(f"Toma {numero}: sin material, va fondo azul")
+    return "color", None
 
-subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "lista.txt",
-                "-i", "noticiero.mp3", "-vf", "fps=25,format=yuv420p",
-                "-c:v", "libx264", "-preset", "veryfast",
-                "-c:a", "aac", "-b:a", "128k", "-shortest", "noticiero.mp4"], check=True)
-print("Video listo")
+
+def principal():
+    with open("guion.txt", encoding="utf-8") as archivo:
+        guion = archivo.read()
+    total = duracion_audio() + 0.5
+    fecha = fecha_hoy()
+    partes = dividir_guion(guion)
+    pesos = [max(len(p["texto"]), 1) for p in partes]
+    suma = sum(pesos)
+    tomas = []
+    numero = 0
+    tiempo = 0.0
+    for indice, parte in enumerate(partes):
+        capa = f"rotulo_{indice:02d}.png"
+        rotulo(parte["titulo"], fecha, capa)
+        duracion = total * pesos[indice] / suma
+        cantidad = max(1, round(duracion / SEGUNDOS_POR_TOMA))
+        for k in range(cantidad):
+            inicio = round(tiempo * FPS)
+            tiempo += duracion / cantidad
+            cuadros = max(1, round(tiempo * FPS) - inicio)
+            tipo, archivo = conseguir_material(numero, parte["busquedas"], k)
+            tomas.append(hacer_toma(numero, tipo, archivo, cuadros, capa))
+            numero += 1
+    with open("lista.txt", "w") as lista:
+        for toma in tomas:
+            lista.write(f"file '{toma}'\n")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+                    "-i", "lista.txt", "-i", "noticiero.mp3", "-c:v", "copy",
+                    "-c:a", "aac", "-b:a", "128k", "-shortest", "noticiero.mp4"], check=True)
+    print("Video listo con", len(tomas), "tomas")
+
+
+principal()
