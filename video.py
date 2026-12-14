@@ -1,110 +1,1066 @@
 import os
+import sys
+import re
+import json
 import time
-import calendar
-import urllib.parse
-from datetime import datetime
+import base64
+import datetime
+import subprocess
 from zoneinfo import ZoneInfo
-import feedparser
 import requests
+from PIL import Image, ImageDraw, ImageFont
 
-COLOMBIA = "&hl=es-419&gl=CO&ceid=CO:es-419"
-MUNDO = "&hl=es-419&gl=US&ceid=US:es-419"
-TEMA = "https://news.google.com/rss/headlines/section/topic/"
-
-def busqueda(sitios, region=COLOMBIA):
-    consulta = " OR ".join("site:" + s for s in sitios) + " when:1d"
-    return "https://news.google.com/rss/search?q=" + urllib.parse.quote(consulta) + region
-
-NACIONALES = busqueda(["redmas.com.co", "eltiempo.com", "elespectador.com", "lasillavacia.com"])
-INTERNACIONALES = busqueda(["bbc.com/mundo", "dw.com/es", "france24.com/es", "efe.com"])
-DEPORTES_COLOMBIA = TEMA + "SPORTS?" + COLOMBIA[1:]
-DEPORTES_MUNDO = TEMA + "SPORTS?" + MUNDO[1:]
-SALUD = TEMA + "HEALTH?" + COLOMBIA[1:]
-TECNOLOGIA = TEMA + "TECHNOLOGY?" + COLOMBIA[1:]
-FARANDULA = TEMA + "ENTERTAINMENT?" + COLOMBIA[1:]
-
-# Solo noticias publicadas en las ultimas 24 horas
-LIMITE = time.time() - 24 * 3600
-
-def es_reciente(entrada):
-    fecha = entrada.get("published_parsed") or entrada.get("updated_parsed")
-    return bool(fecha) and calendar.timegm(fecha) >= LIMITE
-
-def titulares(url, cantidad):
-    entradas = [e for e in feedparser.parse(url).entries if es_reciente(e)]
-    # Las mas nuevas primero
-    entradas.sort(key=lambda e: calendar.timegm(e.get("published_parsed") or e.get("updated_parsed")), reverse=True)
-    return "\n".join("- " + e.title for e in entradas[:cantidad])
-
-lista_nacional = titulares(NACIONALES, 6)
-lista_internacional = titulares(INTERNACIONALES, 4)
-lista_dep_nacional = titulares(DEPORTES_COLOMBIA, 2)
-lista_dep_internacional = titulares(DEPORTES_MUNDO, 2)
-lista_otros = "\n".join([
-    titulares(SALUD, 3),
-    titulares(TECNOLOGIA, 3),
-    titulares(FARANDULA, 3),
-])
-
-# Saludo segun la hora de Colombia
-ahora = datetime.now(ZoneInfo("America/Bogota"))
-if ahora.hour < 12:
-    saludo = "Buenos días"
-elif ahora.hour < 19:
-    saludo = "Buenas tardes"
-else:
-    saludo = "Buenas noches"
-
+GEMINI = os.environ["GEMINI_API_KEY"].strip()
+CLAVE_PIXABAY = os.environ["PIXABAY_API_KEY"]
+ENCONTRADAS = re.findall(r"\d+-[0-9a-fA-F]{20,}", CLAVE_PIXABAY)
+PIXABAY = ENCONTRADAS[0] if ENCONTRADAS else CLAVE_PIXABAY.strip()
+ANCHO, ALTO, FPS = 1920, 1080, 30
+SEGUNDOS_POR_TOMA = 5
+SEGUNDOS_TRANSICION = 1.8
+FUENTE = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+URL_GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
+WIKI = "https://commons.wikimedia.org/w/api.php"
+CABECERA = {"User-Agent": "NoticieroAutomatizado/1.0 (proyecto personal en GitHub Actions)"}
+NEUTRAS_COLOMBIA = ["bogota", "colombia landscape", "medellin city", "cartagena colombia"]
+PROHIBIDAS = ["anchor", "presenter", "newsreader", "news reader", "reporter", "journalist",
+              "broadcaster", "broadcast", "announcer", "host", "avatar", "studio",
+              "television", "tv news", "newsroom", "interview", "speaker", "spokesman",
+              "spokeswoman", "talking", "vlog", "vlogger", "webcam", "teleprompter"]
 DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
-fecha_hoy = f"{DIAS[ahora.weekday()]} {ahora.day} de {MESES[ahora.month - 1]} de {ahora.year}"
 
-prompt = f"""Eres el redactor de un noticiero colombiano serio. Con estos titulares
-escribe un guion para leer en voz alta de unos 3 a 4 minutos, en español.
-Hoy es {fecha_hoy}.
-Empieza el guion exactamente con "{saludo}". No uses ningún otro saludo
-ni digas otra parte del día distinta.
-Orden: saludo, noticias nacionales, noticias internacionales,
-deportes nacionales, deportes internacionales, otros temas y despedida.
-Escoge las 5 nacionales y las 3 internacionales más importantes.
-En "otros temas" escoge solo las una o dos noticias más fuertes del día
-entre salud, tecnología y farándula; ignora las demás.
-Cuando sea útil, menciona el medio que dio la noticia.
-No inventes datos que no estén en los titulares.
-Cuando un titular nombre a una persona, escribe su nombre y apellido completos
-tal como aparecen en el titular, junto con su cargo; nunca la llames solo
-"el presidente" o "el ministro" si el titular trae su nombre.
-Usa frases cortas. Si dos titulares hablan de lo mismo, menciónalo una sola vez.
-Si una sección no tiene titulares, sáltala sin mencionarla.
-Escribe solo el texto que se va a leer, sin acotaciones.
+usados = set()
+cache = {}
+sin_cupo = False
+creditos = []
 
-Noticias nacionales:
-{lista_nacional}
 
-Noticias internacionales:
-{lista_internacional}
+def fuente(tamano):
+    try:
+        return ImageFont.truetype(FUENTE, tamano)
+    except Exception:
+        return ImageFont.load_default()
 
-Deportes nacionales:
-{lista_dep_nacional}
 
-Deportes internacionales:
-{lista_dep_internacional}
+def fecha_hoy():
+    hoy = datetime.datetime.now(ZoneInfo("America/Bogota"))
+    return f"{DIAS[hoy.weekday()].capitalize()} {hoy.day} de {MESES[hoy.month - 1]} de {hoy.year}"
 
-Otros temas (salud, tecnología y farándula):
-{lista_otros}"""
 
-modelo = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
-url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
-respuesta = requests.post(
-    url,
-    headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
-    json={"contents": [{"parts": [{"text": prompt}]}]},
-    timeout=120,
-)
-respuesta.raise_for_status()
-guion = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"]
+def duracion(archivo):
+    salida = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1", archivo],
+        capture_output=True, text=True)
+    return float(salida.stdout.strip())
 
-with open("guion.txt", "w", encoding="utf-8") as f:
-    f.write(guion)
-print(guion)
+
+def limpiar(texto):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", texto or "")).strip()
+
+
+def es_colombia(pais):
+    return "colombia" in (pais or "").lower()
+
+
+def neutras_del_pais(pais):
+    if es_colombia(pais):
+        return NEUTRAS_COLOMBIA
+    return [f"{pais} city", f"{pais} landscape", f"{pais} street"]
+
+
+def leer_json(r):
+    texto = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+    texto = texto.removeprefix("```json").removeprefix("```").removesuffix("```")
+    return json.loads(texto)
+
+
+def dividir_guion(guion):
+    prompt = (
+        "Este es el guion de un noticiero colombiano. Divídelo en partes, en el mismo orden: "
+        "una para el saludo, una por cada noticia y una para la despedida. "
+        "Devuelve solo un JSON: una lista de objetos con estas claves: "
+        "\"titulo\": titular corto en español, de máximo 7 palabras "
+        "(para el saludo y la despedida pon \"NOTICIERO\"); "
+        "\"texto\": el texto exacto de esa parte, copiado del guion; "
+        "\"seccion\": una de estas palabras: \"saludo\", \"nacional\", \"internacional\", "
+        "\"deportes_nacional\", \"deportes_internacional\", \"salud\", \"tecnologia\", \"farandula\", \"despedida\"; "
+        "\"pais\": el país donde ocurre la noticia, en inglés, por ejemplo \"Colombia\", "
+        "\"United States\", \"Spain\", \"Ukraine\" (para el saludo, la despedida y toda "
+        "noticia nacional, \"Colombia\"); "
+        "\"busquedas\": 4 búsquedas en inglés, de 1 a 3 palabras cada una, para encontrar "
+        "videos y fotos de stock en Pixabay que muestren EL TEMA de esa noticia. "
+        "Las 2 primeras son solo del tema, SIN país, con cosas que se puedan fotografiar, "
+        "por ejemplo: salud -> \"hospital doctors\", \"medicine pills\"; deportes -> "
+        "\"soccer match\", \"soccer stadium\", \"cycling race\"; política -> "
+        "\"government meeting\", \"parliament vote\", \"election ballot\"; economía -> "
+        "\"money coins\", \"stock market\"; tecnología -> \"smartphone\", "
+        "\"artificial intelligence\"; guerra -> \"soldiers\", \"tanks\"; clima -> "
+        "\"flood\", \"heavy rain\". "
+        "Las 2 últimas llevan además el país o una ciudad, por ejemplo \"colombia police\", "
+        "\"bogota protest\", \"ukraine war\", \"madrid street\". "
+        "En estas búsquedas no uses nombres de personas. "
+        "\"personajes\": hasta 3 búsquedas para Wikimedia Commons con nombres propios que "
+        "estén escritos en el texto de esa parte: personas públicas con nombre y apellido, "
+        "instituciones, edificios o lugares conocidos, por ejemplo \"Casa de Nariño\", "
+        "\"Universidad Nacional de Colombia\", \"Estadio El Campín\", \"Congreso de Colombia\". "
+        "Usa solo nombres que aparezcan escritos en el texto; nunca adivines quién es una "
+        "persona si el texto no dice su nombre. Si no hay, deja la lista vacía. "
+        "\"neutras\": 2 búsquedas en inglés de tomas generales del mismo país de la noticia "
+        "que no cuenten nada equivocado, por ejemplo \"bogota skyline\", "
+        "\"colombia landscape\", \"medellin city\". "
+        "Para el saludo y la despedida usa paisajes y ciudades de Colombia. "
+        "Nunca pidas presentadores, periodistas, reporteros, estudios de televisión, "
+        "entrevistas ni personas hablando a cámara. No uses la palabra \"news\". "
+        "Entre todas las partes debe quedar el guion completo.\n\n"
+        "GUION:\n" + guion
+    )
+    cuerpo = {"contents": [{"parts": [{"text": prompt}]}],
+              "generationConfig": {"responseMimeType": "application/json"}}
+    for intento in range(4):
+        try:
+            r = requests.post(URL_GEMINI, params={"key": GEMINI}, json=cuerpo, timeout=180)
+            if r.status_code == 200:
+                buenas = []
+                for p in leer_json(r):
+                    if p.get("texto") and p.get("busquedas"):
+                        pais = str(p.get("pais") or "Colombia")
+                        buenas.append({"titulo": str(p.get("titulo") or "NOTICIERO"),
+                                       "texto": str(p["texto"]),
+                                       "pais": pais,
+                                       "seccion": str(p.get("seccion") or ""),
+                                       "busquedas": [str(b) for b in p["busquedas"]][:4],
+                                       "personajes": [str(b) for b in (p.get("personajes") or [])][:3],
+                                       "neutras": [str(b) for b in (p.get("neutras") or [])][:2]
+                                       or neutras_del_pais(pais)})
+                if buenas:
+                    return buenas
+            print("Gemini respondió", r.status_code, r.text[:300])
+        except Exception as error:
+            print("Error dividiendo el guion:", error)
+        time.sleep(30)
+    print("Uso búsquedas generales porque Gemini no respondió")
+    return [{"titulo": "NOTICIERO", "texto": guion, "pais": "Colombia",
+             "busquedas": ["bogota city", "colombia landscape", "medellin city", "cali colombia"],
+             "personajes": [], "neutras": NEUTRAS_COLOMBIA}]
+
+
+def silencios():
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", "noticiero.mp3", "-af",
+                        "silencedetect=noise=-35dB:d=0.25", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    inicios = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
+    finales = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    # (punto medio del silencio, cuanto dura)
+    return [((a + b) / 2, b - a) for a, b in zip(inicios, finales)]
+
+
+def puntos_de_corte(partes, total):
+    pesos = [max(len(p["texto"]), 1) for p in partes]
+    pausas = silencios()
+    print("Silencios encontrados en la voz:", len(pausas))
+    cortes = [0.0]
+    for i in range(len(pesos) - 1):
+        # Se calcula desde el ultimo corte real, para que el error no se acumule
+        restante = total - cortes[-1]
+        estimado = cortes[-1] + restante * pesos[i] / sum(pesos[i:])
+        cercanos = [(s, d) for s, d in pausas
+                    if abs(s - estimado) <= 8 and s > cortes[-1] + 2]
+        if cercanos:
+            # La pausa mas larga cerca del estimado: es el final de una noticia,
+            # no una coma a mitad de frase
+            corte = max(cercanos, key=lambda x: x[1] - 0.04 * abs(x[0] - estimado))[0]
+        else:
+            corte = estimado
+        corte = max(corte, cortes[-1] + 1)
+        cortes.append(min(corte, total - 0.5))
+    cortes.append(total)
+    return cortes
+
+
+def cortar_audio(inicio, fin, nombre):
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "noticiero.mp3",
+                    "-ss", f"{inicio:.3f}", "-to", f"{fin:.3f}",
+                    "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", nombre], check=True)
+    return duracion(nombre)
+
+
+def sonido_transicion():
+    formula = ("0.22*sin(2*PI*880*t)*exp(-5*t)+0.16*sin(2*PI*1320*t)*exp(-6*t)"
+               "+0.12*sin(2*PI*660*(t-0.15))*exp(-5*(t-0.15))*gte(t,0.15)")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"aevalsrc='{formula}':s=44100:d={SEGUNDOS_TRANSICION}",
+                    "-ac", "2", "-c:a", "pcm_s16le", "transicion.wav"], check=True)
+    return duracion("transicion.wav")
+
+
+def permitido(etiquetas):
+    etiquetas = (etiquetas or "").lower()
+    return not any(palabra in etiquetas for palabra in PROHIBIDAS)
+
+
+def candidatos(tipo, termino):
+    clave = (tipo, termino)
+    if clave in cache:
+        return cache[clave]
+    lista = []
+    try:
+        if tipo == "video":
+            r = requests.get("https://pixabay.com/api/videos/",
+                             params={"key": PIXABAY, "q": termino, "safesearch": "true",
+                                     "per_page": 15}, timeout=30)
+            if r.status_code == 200:
+                for h in r.json().get("hits", []):
+                    if not permitido(h.get("tags")):
+                        continue
+                    v = h.get("videos", {})
+                    medio = v.get("medium") or {}
+                    chico = v.get("small") or {}
+                    mini = v.get("tiny") or {}
+                    enlace = medio.get("url") or chico.get("url")
+                    if enlace:
+                        lista.append({"tipo": "video", "id": h["id"], "enlace": enlace,
+                                      "mini": mini.get("thumbnail") or chico.get("thumbnail")
+                                      or medio.get("thumbnail"),
+                                      "pequeno": mini.get("url") or chico.get("url") or enlace})
+            else:
+                print("Pixabay videos respondió", r.status_code, r.text[:200])
+        else:
+            r = requests.get("https://pixabay.com/api/",
+                             params={"key": PIXABAY, "q": termino, "image_type": "photo",
+                                     "orientation": "horizontal", "safesearch": "true",
+                                     "per_page": 15}, timeout=30)
+            if r.status_code == 200:
+                for h in r.json().get("hits", []):
+                    if not permitido(h.get("tags")):
+                        continue
+                    if h.get("largeImageURL"):
+                        lista.append({"tipo": "foto", "id": h["id"],
+                                      "enlace": h["largeImageURL"],
+                                      "mini": h.get("webformatURL") or h.get("previewURL"),
+                                      "pequeno": None})
+            else:
+                print("Pixabay fotos respondió", r.status_code, r.text[:200])
+    except Exception as error:
+        print("Error buscando", termino, error)
+    cache[clave] = lista
+    return lista
+
+
+def candidatos_wiki(termino):
+    clave = ("wiki", termino)
+    if clave in cache:
+        return cache[clave]
+    lista = []
+    try:
+        r = requests.get(WIKI, headers=CABECERA, timeout=30, params={
+            "action": "query", "format": "json", "generator": "search",
+            "gsrsearch": f"filetype:bitmap {termino}", "gsrnamespace": 6, "gsrlimit": 8,
+            "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920})
+        if r.status_code == 200:
+            paginas = r.json().get("query", {}).get("pages", {})
+            for p in sorted(paginas.values(), key=lambda x: x.get("index", 99)):
+                info = (p.get("imageinfo") or [{}])[0]
+                if info.get("mime") not in ("image/jpeg", "image/png"):
+                    continue
+                if info.get("width", 0) < 800:
+                    continue
+                grande = info.get("thumburl") or info.get("url")
+                if not grande:
+                    continue
+                meta = info.get("extmetadata", {})
+                autor = limpiar(meta.get("Artist", {}).get("value")) or "Autor desconocido"
+                licencia = limpiar(meta.get("LicenseShortName", {}).get("value")) or "ver la página"
+                titulo = p.get("title", "").removeprefix("File:")
+                lista.append({"tipo": "foto", "id": "wiki:" + titulo, "enlace": grande,
+                              "mini": grande.replace("/1920px-", "/640px-"), "pequeno": None,
+                              "persona": termino,
+                              "credito": f"{titulo} - {autor} - {licencia} - "
+                                         f"{info.get('descriptionurl', '')}"})
+        else:
+            print("Wikimedia respondió", r.status_code, r.text[:200])
+    except Exception as error:
+        print("Error buscando en Wikimedia", termino, error)
+    cache[clave] = lista
+    return lista
+
+
+def miniatura(c):
+    try:
+        if c.get("mini"):
+            r = requests.get(c["mini"], headers=CABECERA, timeout=30)
+            if r.status_code == 200 and len(r.content) > 500:
+                return r.content
+        if c["tipo"] == "video" and c.get("pequeno"):
+            salida = subprocess.run(
+                ["ffmpeg", "-loglevel", "error", "-ss", "1", "-i", c["pequeno"],
+                 "-frames:v", "1", "-vf", "scale=480:-1", "-f", "image2",
+                 "-c:v", "mjpeg", "pipe:1"], capture_output=True, timeout=60)
+            if salida.returncode == 0 and len(salida.stdout) > 500:
+                return salida.stdout
+    except Exception as error:
+        print("Error con la miniatura:", error)
+    return None
+
+
+def revisar_con_gemini(parte, lista):
+    global sin_cupo
+    if sin_cupo:
+        print("Sin cupo de Gemini, uso las del tema sin revisar:", parte["titulo"])
+        return [c for c in lista if not c.get("persona")][:6]
+    pais = parte["pais"]
+    if es_colombia(pais):
+        regla_pais = (
+            "Esta es una noticia de COLOMBIA. Sirven imágenes del tema aunque no se vea el "
+            "país: un hospital, un estadio, unas monedas, un celular, un aguacero. Descarta solo "
+            "las que se vean CLARAMENTE de otro país: la Casa Blanca, el Capitolio de Estados "
+            "Unidos, monumentos famosos de otros países, banderas que no sean la de Colombia, "
+            "uniformes o carros de policía extranjeros, letreros grandes en otro idioma. ")
+    else:
+        regla_pais = (
+            "Esta noticia ocurre en " + pais + ". Solo sirven imágenes que se vean de ese país "
+            "o que encajen sin duda con él. Descarta las que se vean claramente de otro país "
+            "(otra arquitectura, otras banderas, monumentos de otro país). ")
+    piezas = [{"text": (
+        "Eres editor de un noticiero colombiano. Esta es la noticia que se está leyendo:\n\n"
+        + parte["texto"] + "\n\n" + regla_pais +
+        "Abajo hay imágenes numeradas. Elige las que un televidente vería relacionadas con "
+        "el TEMA de esta noticia: el mismo tema, el mismo tipo de lugar o de hecho. "
+        "Prefiere una imagen del tema antes que una foto general de una ciudad. "
+        "Las marcadas como \"foto de archivo de\" son fotos reales de Wikimedia: apruébalas "
+        "solo si muestran de verdad a esa persona, institución o lugar, y si ese nombre "
+        "aparece en la noticia. "
+        "Descarta las que no tengan relación, las que tengan textos o logos grandes, y las "
+        "que puedan confundir o parecer de otra noticia. "
+        "Descarta SIEMPRE cualquier imagen de presentadores, periodistas, reporteros, "
+        "estudios de televisión, personas sentadas en un escritorio mirando a cámara, "
+        "personas hablando a cámara o avatares. "
+        "Devuelve solo un JSON así: {\"buenas\": [1, 4]}. Si ninguna sirve: {\"buenas\": []}."
+    )}]
+    validos = []
+    for c in lista:
+        datos = miniatura(c)
+        if datos:
+            validos.append(c)
+            marca = f" (foto de archivo de: {c['persona']})" if c.get("persona") else ""
+            tipo_imagen = "image/png" if datos[:4] == b"\x89PNG" else "image/jpeg"
+            piezas.append({"text": f"Imagen {len(validos)}{marca}:"})
+            piezas.append({"inline_data": {"mime_type": tipo_imagen,
+                                           "data": base64.b64encode(datos).decode()}})
+    if not validos:
+        return []
+    cuerpo = {"contents": [{"parts": piezas}],
+              "generationConfig": {"responseMimeType": "application/json"}}
+    for intento in range(3):
+        try:
+            r = requests.post(URL_GEMINI, params={"key": GEMINI}, json=cuerpo, timeout=180)
+            if r.status_code == 200:
+                numeros = leer_json(r).get("buenas", [])
+                elegidas = [validos[int(n) - 1] for n in numeros
+                            if str(n).isdigit() and 1 <= int(n) <= len(validos)]
+                print(f"Gemini aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
+                return elegidas
+            print("Gemini revisando respondió", r.status_code, r.text[:300])
+            if r.status_code == 429:
+                sin_cupo = True
+                break
+        except Exception as error:
+            print("Error revisando imágenes:", error)
+        time.sleep(60)
+    print("No se pudieron revisar las imágenes, uso las del tema sin revisar")
+    return [c for c in validos if not c.get("persona")][:6]
+
+
+def sin_tildes(texto):
+    return (texto.lower().replace("á", "a").replace("é", "e").replace("í", "i")
+            .replace("ó", "o").replace("ú", "u").replace("ñ", "n"))
+
+
+def es_de_la_persona(c):
+    # La foto de Wikimedia sirve si su nombre de archivo trae el apellido de la persona
+    palabras = [p for p in sin_tildes(c.get("persona", "")).split() if len(p) > 3]
+    titulo = sin_tildes(c["id"])
+    return bool(palabras) and palabras[-1] in titulo
+
+
+def material_de_parte(parte):
+    print(f"--- {parte['titulo']} | búsquedas: {parte['busquedas']} | "
+          f"personajes: {parte['personajes']}")
+    lista = []
+    vistos = set()
+    for termino in parte["personajes"]:
+        agregados = 0
+        for c in candidatos_wiki(termino):
+            if (c["tipo"], c["id"]) in usados or c["id"] in vistos:
+                continue
+            lista.append(c)
+            vistos.add(c["id"])
+            agregados += 1
+            if agregados == 2:
+                break
+    cuantos = 0
+    for termino in parte["busquedas"]:
+        for tipo in ("video", "foto"):
+            agregados = 0
+            for c in candidatos(tipo, termino):
+                clave = (c["tipo"], c["id"])
+                if clave in usados or clave in vistos or cuantos >= 16:
+                    continue
+                lista.append(c)
+                vistos.add(clave)
+                agregados += 1
+                cuantos += 1
+                if agregados == 2:
+                    break
+    # Fotos de personas con su apellido en el archivo: entran directo, sin gastar cupo de Gemini
+    seguras = [c for c in lista if c.get("persona") and es_de_la_persona(c)]
+    resto = [c for c in lista if c not in seguras and not c.get("persona")]
+    print(f"Fotos de personas encontradas para '{parte['titulo']}':", [c["persona"] for c in seguras])
+    aprobados = seguras + revisar_con_gemini(parte, resto)
+    time.sleep(5)
+    return aprobados
+
+
+def descargar(enlace, nombre):
+    try:
+        r = requests.get(enlace, headers=CABECERA, timeout=180)
+        if r.status_code == 200 and len(r.content) > 1000:
+            with open(nombre, "wb") as archivo:
+                archivo.write(r.content)
+            return nombre
+    except Exception as error:
+        print("Error descargando:", error)
+    return None
+
+
+def bajar(numero, c):
+    usados.add((c["tipo"], c["id"]))
+    extension = ".mp4" if c["tipo"] == "video" else ".jpg"
+    archivo = descargar(c["enlace"], f"material_{numero:03d}{extension}")
+    if archivo and c.get("credito") and c["credito"] not in creditos:
+        creditos.append(c["credito"])
+    return archivo
+
+
+def material_de_toma(numero, aprobados, parte, k):
+    if k % 2 == 0:
+        for c in aprobados:
+            if c.get("persona") and (c["tipo"], c["id"]) not in usados:
+                archivo = bajar(numero, c)
+                if archivo:
+                    print(f"Toma {numero}: foto real de '{c['persona']}'")
+                    return "foto", archivo
+    preferido = "video" if k % 2 == 0 else "foto"
+    orden = (preferido, "foto" if preferido == "video" else "video")
+    for tipo in orden:
+        for c in aprobados:
+            if c["tipo"] == tipo and (c["tipo"], c["id"]) not in usados:
+                archivo = bajar(numero, c)
+                if archivo:
+                    print(f"Toma {numero}: {tipo} aprobado")
+                    return tipo, archivo
+    if aprobados:
+        c = aprobados[k % len(aprobados)]
+        archivo = bajar(numero, c)
+        if archivo:
+            print(f"Toma {numero}: {c['tipo']} aprobado repetido")
+            return c["tipo"], archivo
+    for termino in parte["neutras"] + neutras_del_pais(parte["pais"]):
+        for tipo in orden:
+            for c in candidatos(tipo, termino):
+                if (c["tipo"], c["id"]) not in usados:
+                    archivo = bajar(numero, c)
+                    if archivo:
+                        print(f"Toma {numero}: {tipo} del país de '{termino}'")
+                        return tipo, archivo
+                    break
+    print(f"Toma {numero}: sin material, va fondo azul")
+    return "color", None
+
+
+# ---------------- GRÁFICA DEL NOTICIERO ----------------
+from PIL import ImageFilter
+
+ROJO = (225, 6, 44)
+ROJO_OSCURO = (150, 0, 24)
+AZUL_NOCHE = (6, 12, 26)
+AZUL_TINTA = (10, 22, 48)
+BLANCO = (255, 255, 255)
+GRIS_CLARO = (196, 206, 224)
+ESCALA = 2  # se dibuja al doble y se reduce: bordes más finos
+
+FUENTES_WEB = {
+    "titular": "https://cdn.jsdelivr.net/npm/@fontsource/montserrat@5/files/montserrat-latin-800-normal.woff",
+    "marca": "https://cdn.jsdelivr.net/npm/@fontsource/montserrat@5/files/montserrat-latin-700-normal.woff",
+    "texto": "https://cdn.jsdelivr.net/npm/@fontsource/inter@5/files/inter-latin-600-normal.woff",
+}
+RESPALDO = {
+    "titular": "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf",
+    "marca": "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "texto": "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+}
+_rutas_fuentes = {}
+
+
+def ruta_fuente(tipo):
+    if tipo in _rutas_fuentes:
+        return _rutas_fuentes[tipo]
+    ruta = f"fuente_{tipo}.woff"
+    if not os.path.exists(ruta):
+        try:
+            r = requests.get(FUENTES_WEB[tipo], timeout=30)
+            if r.status_code == 200 and len(r.content) > 5000:
+                with open(ruta, "wb") as archivo:
+                    archivo.write(r.content)
+        except Exception as error:
+            print("No se pudo bajar la fuente", tipo, error)
+    if not os.path.exists(ruta):
+        ruta = RESPALDO[tipo]
+    _rutas_fuentes[tipo] = ruta
+    return ruta
+
+
+def letra(tipo, tamano):
+    try:
+        return ImageFont.truetype(ruta_fuente(tipo), int(tamano * ESCALA))
+    except Exception:
+        return ImageFont.truetype(RESPALDO[tipo], int(tamano * ESCALA))
+
+
+def S(v):
+    return int(round(v * ESCALA))
+
+
+def ancho_espaciado(d, texto, f, espacio):
+    return sum(d.textlength(c, font=f) for c in texto) + S(espacio) * (len(texto) - 1)
+
+
+def texto_espaciado(d, xy, texto, f, relleno, espacio):
+    x, y = xy
+    for c in texto:
+        d.text((x, y), c, font=f, fill=relleno)
+        x += d.textlength(c, font=f) + S(espacio)
+
+
+def sombra(base, caja, radio, opacidad):
+    capa = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    ImageDraw.Draw(capa).rectangle(caja, fill=(0, 0, 0, opacidad))
+    base.alpha_composite(capa.filter(ImageFilter.GaussianBlur(S(radio))))
+
+
+def degradado_h(ancho, alto, c1, c2):
+    g = Image.new("RGBA", (ancho, alto))
+    d = ImageDraw.Draw(g)
+    for x in range(ancho):
+        t = x / max(1, ancho - 1)
+        d.line([(x, 0), (x, alto)], fill=tuple(int(a + (b - a) * t) for a, b in zip(c1, c2)))
+    return g
+
+
+def partir(d, texto, f, ancho_max, max_lineas):
+    lineas, actual = [], ""
+    for palabra in texto.split():
+        prueba = (actual + " " + palabra).strip()
+        if d.textlength(prueba, font=f) <= ancho_max:
+            actual = prueba
+        else:
+            if actual:
+                lineas.append(actual)
+            actual = palabra
+    if actual:
+        lineas.append(actual)
+    return lineas[:max_lineas]
+
+
+def rotulo(titulo, fecha, nombre):
+    W, H = S(ANCHO), S(ALTO)
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    # Oscurecer suave la parte de abajo para que se lea sobre cualquier foto
+    capa = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    dc = ImageDraw.Draw(capa)
+    alto_sombra = S(430)
+    for i in range(alto_sombra):
+        a = int(185 * (i / alto_sombra) ** 1.8)
+        dc.line([(0, H - alto_sombra + i), (W, H - alto_sombra + i)], fill=(2, 6, 16, a))
+    img.alpha_composite(capa)
+    d = ImageDraw.Draw(img)
+
+    # Logo arriba a la derecha
+    fm = letra("titular", 34)
+    fs = letra("texto", 15)
+    ancho_marca = d.textlength("NOTICIERO", font=fm)
+    xm = W - S(72) - ancho_marca
+    d.rectangle([xm - S(20), S(58), xm - S(12), S(100)], fill=ROJO)
+    d.text((xm + S(2), S(60)), "NOTICIERO", font=fm, fill=(255, 255, 255, 240))
+    texto_espaciado(d, (xm + S(4), S(104)), "COLOMBIA", fs, (255, 255, 255, 190), 6)
+
+    # Titular
+    x0, y0, alto_barra = S(96), H - S(262), S(112)
+    texto = titulo.upper()
+    tam = 54
+    ft = letra("titular", tam)
+    ancho_marca_bloque = S(250)
+    ancho_max = W - x0 - ancho_marca_bloque - S(200)
+    while d.textlength(texto, font=ft) > ancho_max and tam > 30:
+        tam -= 2
+        ft = letra("titular", tam)
+    ancho_texto = d.textlength(texto, font=ft)
+    x_panel = x0 + ancho_marca_bloque - S(30)
+    x_fin = x_panel + S(100) + ancho_texto + S(60)
+
+    sombra(img, [x0, y0 + S(10), x_fin, y0 + alto_barra + S(56)], 18, 150)
+    d = ImageDraw.Draw(img)
+    # Panel blanco con un leve degradado
+    panel = degradado_h(int(x_fin - x_panel), alto_barra, (255, 255, 255), (232, 236, 244))
+    img.alpha_composite(panel, (int(x_panel), int(y0)))
+    d = ImageDraw.Draw(img)
+    d.rectangle([x_panel, y0, x_fin, y0 + S(4)], fill=ROJO)
+    d.text((x_panel + S(100), y0 + (alto_barra - S(tam)) / 2 - S(6)), texto, font=ft, fill=AZUL_TINTA)
+
+    # Bloque rojo de la marca, con borde inclinado
+    bloque = degradado_h(ancho_marca_bloque + S(40), alto_barra, ROJO, ROJO_OSCURO)
+    mascara = Image.new("L", bloque.size, 0)
+    ImageDraw.Draw(mascara).polygon(
+        [(0, 0), (ancho_marca_bloque + S(40), 0), (ancho_marca_bloque, alto_barra), (0, alto_barra)], fill=255)
+    img.paste(bloque, (int(x0), int(y0)), mascara)
+    d = ImageDraw.Draw(img)
+    fb = letra("marca", 26)
+    wb = ancho_espaciado(d, "NOTICIERO", fb, 3)
+    texto_espaciado(d, (x0 + (ancho_marca_bloque - wb) / 2, y0 + (alto_barra - S(26)) / 2 - S(4)),
+                    "NOTICIERO", fb, BLANCO, 3)
+
+    # Franja inferior con la fecha
+    ff = letra("texto", 21)
+    fecha_txt = fecha.upper()
+    wf = ancho_espaciado(d, fecha_txt, ff, 3)
+    y_f = y0 + alto_barra
+    d.rectangle([x0, y_f, x0 + S(70) + wf + S(40), y_f + S(50)], fill=(*AZUL_NOCHE, 235))
+    d.rectangle([x0 + S(30), y_f + S(19), x0 + S(42), y_f + S(31)], fill=ROJO)
+    texto_espaciado(d, (x0 + S(62), y_f + S(12)), fecha_txt, ff, GRIS_CLARO, 3)
+
+    img.resize((ANCHO, ALTO), Image.LANCZOS).save(nombre)
+
+
+def cortinilla(titulo, fecha, nombre, seccion="general"):
+    W, H = S(ANCHO), S(ALTO)
+    con_video = fondo_de(seccion) is not None
+    if con_video:
+        # Velo oscuro a la izquierda para que el texto se lea sobre el video
+        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        velo = degradado_h(W, H, (4, 10, 24), (4, 10, 24))
+        alfa = Image.linear_gradient("L").rotate(90).resize((W, H)).point(lambda a: 235 - a * 150 // 255)
+        velo.putalpha(alfa)
+        img.alpha_composite(velo)
+    else:
+        # Fondo: degradado radial azul profundo
+        pequeno = Image.new("RGB", (192, 108))
+        pp = pequeno.load()
+        for y in range(108):
+            for x in range(192):
+                dx, dy = (x - 60) / 192, (y - 40) / 108
+                t = min(1.0, (dx * dx * 1.4 + dy * dy) ** 0.5 * 1.5)
+                pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((20, 44, 92), AZUL_NOCHE))
+        img = pequeno.resize((W, H), Image.BICUBIC).convert("RGBA")
+
+        # Luces desenfocadas
+        luces = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        dl = ImageDraw.Draw(luces)
+        for cx, cy, r, color in [(1500, 260, 220, (60, 120, 255, 70)), (1720, 760, 160, (225, 6, 44, 60)),
+                                 (1180, 900, 120, (90, 160, 255, 45)), (300, 150, 180, (60, 110, 230, 35))]:
+            dl.ellipse([S(cx - r), S(cy - r), S(cx + r), S(cy + r)], fill=color)
+        img.alpha_composite(luces.filter(ImageFilter.GaussianBlur(S(70))))
+    d = ImageDraw.Draw(img)
+    x = S(150)
+    # Etiqueta
+    fb = letra("marca", 28)
+    marca = ETIQUETAS.get(seccion, "NOTICIERO")
+    wb = ancho_espaciado(d, marca, fb, 4)
+    etiqueta = degradado_h(int(wb + S(70)), S(58), ROJO, ROJO_OSCURO)
+    mascara = Image.new("L", etiqueta.size, 0)
+    ImageDraw.Draw(mascara).polygon([(0, 0), (etiqueta.width, 0), (etiqueta.width - S(18), S(58)), (0, S(58))], fill=255)
+    img.paste(etiqueta, (x, S(330)), mascara)
+    d = ImageDraw.Draw(img)
+    texto_espaciado(d, (x + S(26), S(342)), marca, fb, BLANCO, 4)
+
+    texto = "GRACIAS POR ACOMPAÑARNOS" if titulo.upper() == "NOTICIERO" else titulo.upper()
+    tam = 92
+    ft = letra("titular", tam)
+    lineas = partir(d, texto, ft, S(960), 3)
+    while len(partir(d, texto, ft, S(960), 9)) > 3 and tam > 60:
+        tam -= 4
+        ft = letra("titular", tam)
+        lineas = partir(d, texto, ft, S(960), 3)
+    y = S(420)
+    for linea in lineas:
+        sombra_txt = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(sombra_txt).text((x, y + S(4)), linea, font=ft, fill=(0, 0, 0, 120))
+        img.alpha_composite(sombra_txt.filter(ImageFilter.GaussianBlur(S(6))))
+        d = ImageDraw.Draw(img)
+        d.text((x, y), linea, font=ft, fill=BLANCO)
+        y += S(tam * 1.12)
+    linea_roja = degradado_h(S(320), S(6), ROJO, AZUL_NOCHE)
+    img.alpha_composite(linea_roja, (x, int(y + S(28))))
+    ff = letra("texto", 26)
+    texto_espaciado(d, (x, y + S(62)), fecha.upper(), ff, GRIS_CLARO, 4)
+
+    if con_video:
+        img.resize((ANCHO, ALTO), Image.LANCZOS).save(nombre)
+    else:
+        img.convert("RGB").resize((ANCHO, ALTO), Image.LANCZOS).save(nombre)
+
+
+# ---------------- ÍCONOS ANIMADOS DE LA CORTINILLA ----------------
+import math
+
+ETIQUETAS = {"nacional": "NACIONAL", "internacional": "INTERNACIONAL", "deportes": "DEPORTES",
+             "deportes_nacional": "DEPORTES", "deportes_internacional": "DEPORTES",
+             "salud": "SALUD", "tecnologia": "TECNOLOGÍA", "farandula": "FARÁNDULA"}
+PALABRAS_DEPORTE = ["soccer", "football", "stadium", "cycling", "tennis", "sport", "athlete",
+                    "boxing", "basketball", "baseball", "race", "olympic", "goal", "futbol"]
+# Si en el proyecto existe uno de estos videos, se usa de fondo en esa cortinilla
+FONDOS_VIDEO = {"tecnologia": "fondos/tecnologia.mp4"}
+# Si no hay video propio, se busca esta foto en Pixabay para el fondo
+FONDOS_FOTO = {"tecnologia": "robot hand human hand"}
+_fondos = {}
+
+
+def fondo_de(seccion):
+    # Devuelve ("video", ruta), ("foto", ruta) o None
+    if seccion in _fondos:
+        return _fondos[seccion]
+    resultado = None
+    if os.path.exists(FONDOS_VIDEO.get(seccion, "")):
+        resultado = ("video", FONDOS_VIDEO[seccion])
+    elif seccion in FONDOS_FOTO:
+        for c in candidatos("foto", FONDOS_FOTO[seccion])[:3]:
+            archivo = descargar(c["enlace"], f"fondo_{seccion}.jpg")
+            if archivo:
+                resultado = ("foto", archivo)
+                break
+    _fondos[seccion] = resultado
+    return resultado
+CENTRO_ICONO = (1560, 540)
+RADIO_ICONO = 270
+_balon = None
+
+
+def seccion_de(parte):
+    s = (parte.get("seccion") or "").lower().strip()
+    s = s.replace("í", "i").replace("á", "a").replace("é", "e").replace("ó", "o")
+    if s in ETIQUETAS and s != "deportes":
+        return s
+    if s == "deportes" or any(p in " ".join(parte.get("busquedas", [])).lower() for p in PALABRAS_DEPORTE):
+        return "deportes_nacional" if es_colombia(parte.get("pais")) else "deportes_internacional"
+    return "general"
+
+
+def _numpy():
+    try:
+        import numpy
+    except ImportError:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "numpy"], check=False)
+        import numpy
+    return numpy
+
+
+_centros_balon = None
+
+
+def _centros(np):
+    global _centros_balon
+    if _centros_balon is None:
+        f = (1 + 5 ** 0.5) / 2
+        ico = []
+        for a in (-1, 1):
+            for b in (-f, f):
+                ico += [(0, a, b), (a, b, 0), (b, 0, a)]
+        import itertools
+        v = np.array(ico, float)
+        lado = min(np.linalg.norm(v[i] - v[j]) for i in range(12) for j in range(i + 1, 12))
+        dode = []
+        for i, j, k in itertools.combinations(range(12), 3):
+            if all(abs(np.linalg.norm(v[a] - v[b]) - lado) < 1e-6 for a, b in ((i, j), (j, k), (i, k))):
+                dode.append(tuple((v[i] + v[j] + v[k]) / 3))
+        p = np.array(ico, float)
+        h = np.array(dode, float)
+        p /= np.linalg.norm(p, axis=1)[:, None]
+        h /= np.linalg.norm(h, axis=1)[:, None]
+        _centros_balon = (p, h)
+    return _centros_balon
+
+
+def balon_3d(tam, angulo):
+    # Balón de verdad en 3D: cada punto de la esfera se pinta según el parche más cercano
+    np = _numpy()
+    pent, hexa = _centros(np)
+    n = tam * 2
+    eje = np.linspace(-1, 1, n)
+    x, y = np.meshgrid(eje, eje)
+    r2 = x * x + y * y
+    dentro = r2 <= 1
+    z = np.sqrt(np.clip(1 - r2, 0, 1))
+    pts = np.stack([x, -y, z], axis=-1)
+    # Giro alrededor de un eje inclinado
+    k = np.array([0.35, 1.0, 0.2])
+    k /= np.linalg.norm(k)
+    c, s = np.cos(-angulo), np.sin(-angulo)
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    R = np.eye(3) + s * K + (1 - c) * K @ K
+    q = pts @ R.T
+    dp = (q @ pent.T).max(axis=-1)
+    dh_todos = q @ hexa.T
+    dh = dh_todos.max(axis=-1)
+    dh2 = np.sort(dh_todos, axis=-1)[..., -2]
+    sesgo = -0.015
+    es_pent = dp + sesgo > dh
+    costura = np.where(es_pent, np.abs(dp + sesgo - dh), np.minimum(np.abs(dh - dp - sesgo), dh - dh2)) < 0.006
+    color = np.where(es_pent[..., None], np.array([22, 26, 38]), np.array([246, 247, 250])).astype(float)
+    color = np.where(costura[..., None], np.array([120, 126, 140]), color)
+    luz = np.array([-0.45, 0.55, 0.7])
+    luz /= np.linalg.norm(luz)
+    difusa = np.clip(pts @ luz, 0, 1)
+    brillo = np.clip(pts @ (luz + np.array([0, 0, 1])) / np.linalg.norm(luz + np.array([0, 0, 1])), 0, 1) ** 40
+    borde = 1 - 0.35 * (1 - z) ** 2
+    color = color * (0.28 + 0.72 * difusa)[..., None] * borde[..., None] + 255 * 0.45 * brillo[..., None]
+    rgba = np.zeros((n, n, 4), np.uint8)
+    rgba[..., :3] = np.clip(color, 0, 255).astype(np.uint8)
+    rgba[..., 3] = np.where(dentro, 255, 0)
+    return Image.fromarray(rgba, "RGBA").resize((tam, tam), Image.LANCZOS)
+
+
+def icono_balon(t, centro=None, radio=None, halo_color=(70, 130, 255, 60)):
+    radio = radio or RADIO_ICONO
+    cx, cy = centro or CENTRO_ICONO
+    girado = balon_3d(radio * 2, t * 2.4)
+    capa = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
+    halo = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
+    ImageDraw.Draw(halo).ellipse([cx - radio - 40, cy - radio - 40,
+                                  cx + radio + 40, cy + radio + 40], fill=halo_color)
+    capa.alpha_composite(halo.filter(ImageFilter.GaussianBlur(50)))
+    # Sombra del balón
+    sombra_b = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
+    ImageDraw.Draw(sombra_b).ellipse([cx - radio + 20, cy - radio + 40, cx + radio + 30, cy + radio + 50],
+                                     fill=(0, 0, 0, 110))
+    capa.alpha_composite(sombra_b.filter(ImageFilter.GaussianBlur(28)))
+    capa.alpha_composite(girado, (cx - radio, cy - radio))
+    return capa
+
+
+def icono_globo(t):
+    k = 2
+    cx, cy, R = CENTRO_ICONO[0] * k, CENTRO_ICONO[1] * k, (RADIO_ICONO + 60) * k
+    capa = Image.new("RGBA", (ANCHO * k, ALTO * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(capa)
+    d.ellipse([cx - R, cy - R, cx + R, cy + R], outline=(255, 255, 255, 60), width=3 * k)
+    for lat in (-60, -30, 0, 30, 60):
+        yy = cy + R * math.sin(math.radians(lat))
+        rx = R * math.cos(math.radians(lat))
+        ry = rx * 0.12
+        d.ellipse([cx - rx, yy - ry, cx + rx, yy + ry], outline=(255, 255, 255, 30), width=2 * k)
+    giro = t * 60
+    for lon in range(0, 180, 30):
+        rx = abs(R * math.sin(math.radians(lon + giro)))
+        if rx > 2:
+            d.ellipse([cx - rx, cy - R, cx + rx, cy + R], outline=(255, 255, 255, 34), width=2 * k)
+    a0 = 200 + t * 120
+    d.arc([cx - R, cy - R, cx + R, cy + R], a0, a0 + 65, fill=(*ROJO, 230), width=6 * k)
+    return capa.resize((ANCHO, ALTO), Image.LANCZOS)
+
+
+def icono_bandera(t):
+    # Bandera de Colombia ondeando: amarillo, azul y rojo
+    np = _numpy()
+    k = 2
+    ancho, alto = 600 * k, 400 * k
+    lienzo_alto = alto + 120 * k
+    x = np.arange(ancho)[None, :].astype(float)
+    y = np.arange(lienzo_alto)[:, None].astype(float)
+    u = x / ancho
+    fase = 2 * np.pi * (u * 1.4 - t * 1.1)
+    onda = 26 * k * np.sin(fase) * (0.25 + 0.75 * u)
+    v = (y - 60 * k - onda) / alto
+    dentro = (v >= 0) & (v <= 1)
+    color = np.where((v < 0.5)[..., None], np.array([252, 209, 22]),
+                     np.where((v < 0.75)[..., None], np.array([0, 56, 147]), np.array([206, 17, 38])))
+    luz = 0.82 + 0.22 * np.cos(fase - 0.6)
+    color = np.clip(color * luz[..., None], 0, 255)
+    rgba = np.zeros((lienzo_alto, ancho, 4), np.uint8)
+    rgba[..., :3] = color.astype(np.uint8)
+    rgba[..., 3] = np.where(dentro, 255, 0)
+    imagen = Image.fromarray(rgba, "RGBA").resize((ancho // k, lienzo_alto // k), Image.LANCZOS)
+    capa = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
+    cx, cy = CENTRO_ICONO
+    halo = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
+    ImageDraw.Draw(halo).ellipse([cx - 360, cy - 260, cx + 360, cy + 260], fill=(70, 130, 255, 55))
+    capa.alpha_composite(halo.filter(ImageFilter.GaussianBlur(60)))
+    sombra_b = Image.new("RGBA", imagen.size, (0, 0, 0, 0))
+    sombra_b.putalpha(imagen.getchannel("A").point(lambda a: a * 90 // 255))
+    capa.alpha_composite(sombra_b.filter(ImageFilter.GaussianBlur(18)), (cx - 300 + 14, cy - 260 + 22))
+    capa.alpha_composite(imagen, (cx - 300, cy - 260))
+    return capa
+
+
+def icono(seccion, t):
+    if seccion == "nacional":
+        return icono_bandera(t)
+    if seccion == "deportes_nacional":
+        # Balón girando delante de la bandera de Colombia ondeando
+        capa = icono_bandera(t)
+        capa.alpha_composite(icono_balon(t, (CENTRO_ICONO[0] + 150, CENTRO_ICONO[1] + 150), 170,
+                                         (255, 210, 60, 45)))
+        return capa
+    if seccion in ("deportes", "deportes_internacional"):
+        # Balón girando dentro de la red de la Tierra: las dos cosas juntas
+        capa = icono_balon(t)
+        capa.alpha_composite(icono_globo(t))
+        return capa
+    return icono_globo(t)
+
+
+def hacer_cortinilla(numero, imagen, cuadros, seccion="general"):
+    salida = f"toma_{numero:03d}.mp4"
+    fondo = fondo_de(seccion)
+    if fondo:
+        f = max(1, min(10, cuadros // 3))
+        if fondo[0] == "video":
+            entrada = ["-stream_loop", "-1", "-i", fondo[1]]
+            base = (f"[0:v]scale={ANCHO}:{ALTO}:force_original_aspect_ratio=increase,crop={ANCHO}:{ALTO},"
+                    f"fps={FPS},setsar=1[b];")
+        else:
+            entrada = ["-loop", "1", "-framerate", str(FPS), "-i", fondo[1]]
+            base = (f"[0:v]scale=2400:1350:force_original_aspect_ratio=increase,crop=2400:1350,"
+                    f"zoompan=z='1+0.08*on/{cuadros}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                    f":d=1:s={ANCHO}x{ALTO}:fps={FPS},setsar=1[b];")
+        filtro = (base + f"[b][1:v]overlay=0:0,format=yuv420p,"
+                  f"fade=t=in:s=0:n={f},fade=t=out:s={max(0, cuadros - f)}:n={f}[v]")
+        r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + entrada + ["-i", imagen, "-filter_complex", filtro, "-map", "[v]", "-an",
+                            "-frames:v", str(cuadros), "-r", str(FPS),
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", salida])
+        if r.returncode == 0:
+            return salida
+        print("Falló el fondo de video, uso la cortinilla normal")
+    fondo = Image.open(imagen).convert("RGBA")
+    carpeta = f"cuadros_{numero:03d}"
+    os.makedirs(carpeta, exist_ok=True)
+    for i in range(cuadros):
+        cuadro = fondo.copy()
+        cuadro.alpha_composite(icono(seccion, i / FPS))
+        cuadro.convert("RGB").save(f"{carpeta}/{i:04d}.jpg", quality=92)
+    f = max(1, min(10, cuadros // 3))
+    filtro = (f"[0:v]scale={ANCHO}:{ALTO},setsar=1,format=yuv420p,"
+              f"fade=t=in:s=0:n={f},fade=t=out:s={max(0, cuadros - f)}:n={f}[v]")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS),
+                    "-i", f"{carpeta}/%04d.jpg", "-filter_complex", filtro,
+                    "-map", "[v]", "-an", "-frames:v", str(cuadros), "-r", str(FPS),
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", salida], check=True)
+    return salida
+
+
+def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_suave=False):
+    salida = f"toma_{numero:03d}.mp4"
+    n = max(1, min(12, cuadros // 3))
+    fundidos = ""
+    if entra_suave:
+        fundidos += f",fade=t=in:s=0:n={n}"
+    if sale_suave:
+        fundidos += f",fade=t=out:s={max(0, cuadros - n)}:n={n}"
+    final = "[b][1:v]overlay=0:0,format=yuv420p" + fundidos + "[v]"
+    if tipo == "video":
+        entrada = ["-stream_loop", "-1", "-i", archivo]
+        filtro = (f"[0:v]scale={ANCHO}:{ALTO}:force_original_aspect_ratio=increase,"
+                  f"crop={ANCHO}:{ALTO},fps={FPS},setsar=1[b];" + final)
+    elif tipo == "foto":
+        entrada = ["-loop", "1", "-framerate", str(FPS), "-i", archivo]
+        filtro = (f"[0:v]scale=2400:1350:force_original_aspect_ratio=increase,"
+                  f"crop=2400:1350:(iw-2400)/2:(ih-1350)/4,"
+                  f"zoompan=z='1+0.12*on/{cuadros}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                  f":d=1:s={ANCHO}x{ALTO}:fps={FPS},setsar=1[b];" + final)
+    else:
+        entrada = ["-f", "lavfi", "-i", f"color=c=0x0b2447:s={ANCHO}x{ALTO}:r={FPS}"]
+        filtro = "[0:v]setsar=1[b];" + final
+    comando = (["ffmpeg", "-y", "-loglevel", "error"] + entrada +
+               ["-i", capa, "-filter_complex", filtro, "-map", "[v]", "-an",
+                "-frames:v", str(cuadros), "-r", str(FPS),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", salida])
+    resultado = subprocess.run(comando, capture_output=True, text=True)
+    if resultado.returncode != 0:
+        print("Falló la toma", numero, tipo, resultado.stderr[-300:])
+        if tipo != "color":
+            return hacer_toma(numero, "color", None, cuadros, capa, entra_suave, sale_suave)
+        raise SystemExit("No se pudo crear la toma " + str(numero))
+    return salida
+
+
+def guardar_creditos():
+    if not creditos:
+        return
+    with open("guion.txt", "a", encoding="utf-8") as archivo:
+        archivo.write("\n\n----------------------------------------\n")
+        archivo.write("CRÉDITOS DE IMÁGENES (copiar en la descripción de YouTube)\n")
+        archivo.write("Fotos de Wikimedia Commons:\n")
+        for credito in creditos:
+            archivo.write("- " + credito + "\n")
+        archivo.write("Videos y fotos de stock: Pixabay\n")
+    print("Créditos guardados:", len(creditos))
+
+
+def principal():
+    with open("guion.txt", encoding="utf-8") as archivo:
+        guion = archivo.read()
+    total_voz = duracion("noticiero.mp3")
+    fecha = fecha_hoy()
+    partes = dividir_guion(guion)
+    cortes = puntos_de_corte(partes, total_voz)
+    voces = []
+    for i in range(len(partes)):
+        nombre = f"voz_{i:02d}.wav"
+        voces.append((nombre, cortar_audio(cortes[i], cortes[i + 1], nombre)))
+    duracion_transicion = sonido_transicion()
+    tomas = []
+    audios = []
+    numero = 0
+    tiempo = 0.0
+    ultima = len(partes) - 1
+    for indice, parte in enumerate(partes):
+        if indice > 0:
+            imagen = f"cortinilla_{indice:02d}.png"
+            seccion = seccion_de(parte)
+            cortinilla(parte["titulo"], fecha, imagen, seccion)
+            inicio = round(tiempo * FPS)
+            tiempo += duracion_transicion
+            cuadros = max(1, round(tiempo * FPS) - inicio)
+            tomas.append(hacer_cortinilla(numero, imagen, cuadros, seccion))
+            audios.append("transicion.wav")
+            numero += 1
+        capa = f"rotulo_{indice:02d}.png"
+        rotulo(parte["titulo"], fecha, capa)
+        aprobados = material_de_parte(parte)
+        nombre_voz, largo = voces[indice]
+        audios.append(nombre_voz)
+        cantidad = max(1, round(largo / SEGUNDOS_POR_TOMA))
+        for k in range(cantidad):
+            inicio = round(tiempo * FPS)
+            tiempo += largo / cantidad
+            cuadros = max(1, round(tiempo * FPS) - inicio)
+            tipo, archivo = material_de_toma(numero, aprobados, parte, k)
+            tomas.append(hacer_toma(numero, tipo, archivo, cuadros, capa,
+                                    entra_suave=(k == 0 and indice > 0),
+                                    sale_suave=(k == cantidad - 1 and indice < ultima)))
+            numero += 1
+    with open("lista.txt", "w") as lista:
+        for toma in tomas:
+            lista.write(f"file '{toma}'\n")
+    with open("lista_audio.txt", "w") as lista:
+        for audio in audios:
+            lista.write(f"file '{audio}'\n")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error",
+                    "-f", "concat", "-safe", "0", "-i", "lista.txt",
+                    "-f", "concat", "-safe", "0", "-i", "lista_audio.txt",
+                    "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+                    "-c:a", "aac", "-b:a", "160k", "-shortest", "noticiero.mp4"], check=True)
+    guardar_creditos()
+    print("Video listo con", len(tomas), "tomas y", len(partes) - 1, "transiciones")
+
+
+principal()
