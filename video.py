@@ -86,12 +86,16 @@ def dividir_guion(guion):
         "\"United States\", \"Spain\", \"Ukraine\" (para el saludo, la despedida y toda "
         "noticia nacional, \"Colombia\"); "
         "\"busquedas\": 4 búsquedas en inglés, de 1 a 3 palabras cada una, para encontrar "
-        "videos y fotos de stock en Pixabay que muestren la escena concreta de esa noticia. "
-        "Si la noticia es de Colombia, LAS 4 búsquedas deben llevar \"colombia\" o una ciudad "
-        "colombiana, por ejemplo \"bogota police\", \"colombia army\", \"medellin street\", "
-        "\"colombia soccer\", \"cali city\", \"colombia mountains\", \"bogota traffic\". "
-        "Si es de otro país, las 4 deben llevar ese país o su ciudad, por ejemplo "
-        "\"madrid street\", \"ukraine war\", \"tokyo city\". "
+        "videos y fotos de stock en Pixabay que muestren EL TEMA de esa noticia. "
+        "Las 2 primeras son solo del tema, SIN país, con cosas que se puedan fotografiar, "
+        "por ejemplo: salud -> \"hospital doctors\", \"medicine pills\"; deportes -> "
+        "\"soccer match\", \"soccer stadium\", \"cycling race\"; política -> "
+        "\"government meeting\", \"parliament vote\", \"election ballot\"; economía -> "
+        "\"money coins\", \"stock market\"; tecnología -> \"smartphone\", "
+        "\"artificial intelligence\"; guerra -> \"soldiers\", \"tanks\"; clima -> "
+        "\"flood\", \"heavy rain\". "
+        "Las 2 últimas llevan además el país o una ciudad, por ejemplo \"colombia police\", "
+        "\"bogota protest\", \"ukraine war\", \"madrid street\". "
         "En estas búsquedas no uses nombres de personas. "
         "\"personajes\": hasta 3 búsquedas para Wikimedia Commons con nombres propios que "
         "estén escritos en el texto de esa parte: personas públicas con nombre y apellido, "
@@ -293,13 +297,11 @@ def revisar_con_gemini(parte, lista):
     pais = parte["pais"]
     if es_colombia(pais):
         regla_pais = (
-            "Esta es una noticia de COLOMBIA. Solo sirven imágenes que se vean de Colombia o "
-            "que podrían ser de Colombia sin duda: ciudades, calles, paisajes, campo, policía, "
-            "ejército o gente que encaje con Colombia. Descarta TODO lo que se vea de otro "
-            "país: edificios o calles europeas, la Casa Blanca, el Capitolio de Estados Unidos, "
-            "monumentos famosos de otros países, banderas que no sean la de Colombia, "
-            "uniformes de policía o ejército de otros países, carros de policía extranjeros, "
-            "letreros en otro idioma. Ante la duda, descártala. ")
+            "Esta es una noticia de COLOMBIA. Sirven imágenes del tema aunque no se vea el "
+            "país: un hospital, un estadio, unas monedas, un celular, un aguacero. Descarta solo "
+            "las que se vean CLARAMENTE de otro país: la Casa Blanca, el Capitolio de Estados "
+            "Unidos, monumentos famosos de otros países, banderas que no sean la de Colombia, "
+            "uniformes o carros de policía extranjeros, letreros grandes en otro idioma. ")
     else:
         regla_pais = (
             "Esta noticia ocurre en " + pais + ". Solo sirven imágenes que se vean de ese país "
@@ -308,8 +310,9 @@ def revisar_con_gemini(parte, lista):
     piezas = [{"text": (
         "Eres editor de un noticiero colombiano. Esta es la noticia que se está leyendo:\n\n"
         + parte["texto"] + "\n\n" + regla_pais +
-        "Abajo hay imágenes numeradas. Elige solo las que un televidente vería claramente "
-        "relacionadas con esta noticia: el mismo tema, el mismo tipo de lugar o de hecho. "
+        "Abajo hay imágenes numeradas. Elige las que un televidente vería relacionadas con "
+        "el TEMA de esta noticia: el mismo tema, el mismo tipo de lugar o de hecho. "
+        "Prefiere una imagen del tema antes que una foto general de una ciudad. "
         "Las marcadas como \"foto de archivo de\" son fotos reales de Wikimedia: apruébalas "
         "solo si muestran de verdad a esa persona, institución o lugar, y si ese nombre "
         "aparece en la noticia. "
@@ -346,12 +349,14 @@ def revisar_con_gemini(parte, lista):
             print("Gemini revisando respondió", r.status_code, r.text[:300])
         except Exception as error:
             print("Error revisando imágenes:", error)
-        time.sleep(30)
-    print("No se pudieron revisar las imágenes, uso tomas del país")
-    return []
+        time.sleep(60)
+    print("No se pudieron revisar las imágenes, uso las del tema sin revisar")
+    return [c for c in validos if not c.get("persona")][:6]
 
 
 def material_de_parte(parte):
+    print(f"--- {parte['titulo']} | búsquedas: {parte['busquedas']} | "
+          f"personajes: {parte['personajes']}")
     lista = []
     vistos = set()
     for termino in parte["personajes"]:
@@ -421,6 +426,12 @@ def material_de_toma(numero, aprobados, parte, k):
                 if archivo:
                     print(f"Toma {numero}: {tipo} aprobado")
                     return tipo, archivo
+    if aprobados:
+        c = aprobados[k % len(aprobados)]
+        archivo = bajar(numero, c)
+        if archivo:
+            print(f"Toma {numero}: {c['tipo']} aprobado repetido")
+            return c["tipo"], archivo
     for termino in parte["neutras"] + neutras_del_pais(parte["pais"]):
         for tipo in orden:
             for c in candidatos(tipo, termino):
@@ -430,12 +441,6 @@ def material_de_toma(numero, aprobados, parte, k):
                         print(f"Toma {numero}: {tipo} del país de '{termino}'")
                         return tipo, archivo
                     break
-    if aprobados:
-        c = aprobados[k % len(aprobados)]
-        archivo = bajar(numero, c)
-        if archivo:
-            print(f"Toma {numero}: {c['tipo']} aprobado repetido")
-            return c["tipo"], archivo
     print(f"Toma {numero}: sin material, va fondo azul")
     return "color", None
 
@@ -558,7 +563,6 @@ def guardar_creditos():
 
 
 def principal():
-    print("Clave de Pixabay: empieza con", PIXABAY[:4], "y tiene", len(PIXABAY), "caracteres")
     with open("guion.txt", encoding="utf-8") as archivo:
         guion = archivo.read()
     total_voz = duracion("noticiero.mp3")
