@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import base64
 import datetime
 import subprocess
 from zoneinfo import ZoneInfo
@@ -15,6 +16,8 @@ PIXABAY = ENCONTRADAS[0] if ENCONTRADAS else CLAVE_PIXABAY.strip()
 ANCHO, ALTO, FPS = 1920, 1080, 30
 SEGUNDOS_POR_TOMA = 5
 FUENTE = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+URL_GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
+NEUTRAS_GENERALES = ["newspaper", "news microphone", "city skyline night"]
 DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
@@ -40,6 +43,12 @@ def duracion_audio():
     return float(salida.stdout.strip())
 
 
+def leer_json(r):
+    texto = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+    texto = texto.removeprefix("```json").removeprefix("```").removesuffix("```")
+    return json.loads(texto)
+
+
 def dividir_guion(guion):
     prompt = (
         "Este es el guion de un noticiero colombiano. Divídelo en partes, en el mismo orden: "
@@ -49,28 +58,30 @@ def dividir_guion(guion):
         "(para el saludo y la despedida pon \"NOTICIERO\"); "
         "\"texto\": el texto exacto de esa parte, copiado del guion; "
         "\"busquedas\": 4 búsquedas en inglés, de 1 a 3 palabras cada una, para encontrar "
-        "videos y fotos de stock en Pixabay que muestren lo que cuenta esa parte. "
-        "Usa cosas visibles y concretas, por ejemplo: \"soccer stadium\", \"hospital doctor\", "
-        "\"bogota city\", \"police car\", \"parliament\", \"smartphone\". "
+        "videos y fotos de stock en Pixabay que muestren la escena concreta de esa noticia: "
+        "el lugar, el tipo de hecho y lo que se vería en cámara. "
+        "Ejemplos: \"police checkpoint\", \"university campus\", \"courtroom\", "
+        "\"soccer stadium\", \"hospital emergency\", \"bogota city\", \"flood street\". "
+        "\"neutras\": 2 búsquedas en inglés de tomas generales que sirvan para esa sección "
+        "sin contar nada equivocado, por ejemplo \"newspaper\", \"news microphone\", "
+        "\"colombia city\", \"world globe\", \"stadium lights\". "
         "No uses nombres de personas. Entre todas las partes debe quedar el guion completo.\n\n"
         "GUION:\n" + guion
     )
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
     cuerpo = {"contents": [{"parts": [{"text": prompt}]}],
               "generationConfig": {"responseMimeType": "application/json"}}
     for intento in range(4):
         try:
-            r = requests.post(url, params={"key": GEMINI}, json=cuerpo, timeout=180)
+            r = requests.post(URL_GEMINI, params={"key": GEMINI}, json=cuerpo, timeout=180)
             if r.status_code == 200:
-                texto = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                texto = texto.removeprefix("```json").removeprefix("```").removesuffix("```")
-                partes = json.loads(texto)
                 buenas = []
-                for p in partes:
+                for p in leer_json(r):
                     if p.get("texto") and p.get("busquedas"):
                         buenas.append({"titulo": str(p.get("titulo") or "NOTICIERO"),
                                        "texto": str(p["texto"]),
-                                       "busquedas": [str(b) for b in p["busquedas"]][:4]})
+                                       "busquedas": [str(b) for b in p["busquedas"]][:4],
+                                       "neutras": [str(b) for b in (p.get("neutras") or [])][:2]
+                                       or NEUTRAS_GENERALES})
                 if buenas:
                     return buenas
             print("Gemini respondió", r.status_code, r.text[:300])
@@ -79,49 +90,134 @@ def dividir_guion(guion):
         time.sleep(30)
     print("Uso búsquedas generales porque Gemini no respondió")
     return [{"titulo": "NOTICIERO", "texto": guion,
-             "busquedas": ["news", "city", "world map", "people street"]}]
+             "busquedas": ["news", "city", "world map", "people street"],
+             "neutras": NEUTRAS_GENERALES}]
 
 
 usados = set()
-resultados = {}
+cache = {}
 
 
-def buscar(tipo, termino):
+def candidatos(tipo, termino):
     clave = (tipo, termino)
-    if clave not in resultados:
-        lista = []
-        try:
-            if tipo == "video":
-                r = requests.get("https://pixabay.com/api/videos/",
-                                 params={"key": PIXABAY, "q": termino, "safesearch": "true",
-                                         "per_page": 15}, timeout=30)
-                if r.status_code == 200:
-                    for h in r.json().get("hits", []):
-                        v = h.get("videos", {})
-                        enlace = (v.get("medium") or {}).get("url") or (v.get("small") or {}).get("url")
-                        if enlace:
-                            lista.append((h["id"], enlace))
-                else:
-                    print("Pixabay videos respondió", r.status_code, r.text[:200])
+    if clave in cache:
+        return cache[clave]
+    lista = []
+    try:
+        if tipo == "video":
+            r = requests.get("https://pixabay.com/api/videos/",
+                             params={"key": PIXABAY, "q": termino, "safesearch": "true",
+                                     "per_page": 10}, timeout=30)
+            if r.status_code == 200:
+                for h in r.json().get("hits", []):
+                    v = h.get("videos", {})
+                    medio = v.get("medium") or {}
+                    chico = v.get("small") or {}
+                    mini = v.get("tiny") or {}
+                    enlace = medio.get("url") or chico.get("url")
+                    if enlace:
+                        lista.append({"tipo": "video", "id": h["id"], "enlace": enlace,
+                                      "mini": mini.get("thumbnail") or chico.get("thumbnail")
+                                      or medio.get("thumbnail"),
+                                      "pequeno": mini.get("url") or chico.get("url") or enlace})
             else:
-                r = requests.get("https://pixabay.com/api/",
-                                 params={"key": PIXABAY, "q": termino, "image_type": "photo",
-                                         "orientation": "horizontal", "safesearch": "true",
-                                         "per_page": 15}, timeout=30)
-                if r.status_code == 200:
-                    for h in r.json().get("hits", []):
-                        if h.get("largeImageURL"):
-                            lista.append((h["id"], h["largeImageURL"]))
-                else:
-                    print("Pixabay fotos respondió", r.status_code, r.text[:200])
-        except Exception as error:
-            print("Error buscando", termino, error)
-        resultados[clave] = lista
-    for identificador, enlace in resultados[clave]:
-        if (tipo, identificador) not in usados:
-            usados.add((tipo, identificador))
-            return enlace
+                print("Pixabay videos respondió", r.status_code, r.text[:200])
+        else:
+            r = requests.get("https://pixabay.com/api/",
+                             params={"key": PIXABAY, "q": termino, "image_type": "photo",
+                                     "orientation": "horizontal", "safesearch": "true",
+                                     "per_page": 10}, timeout=30)
+            if r.status_code == 200:
+                for h in r.json().get("hits", []):
+                    if h.get("largeImageURL"):
+                        lista.append({"tipo": "foto", "id": h["id"],
+                                      "enlace": h["largeImageURL"],
+                                      "mini": h.get("webformatURL") or h.get("previewURL"),
+                                      "pequeno": None})
+            else:
+                print("Pixabay fotos respondió", r.status_code, r.text[:200])
+    except Exception as error:
+        print("Error buscando", termino, error)
+    cache[clave] = lista
+    return lista
+
+
+def miniatura(c):
+    try:
+        if c.get("mini"):
+            r = requests.get(c["mini"], timeout=30)
+            if r.status_code == 200 and len(r.content) > 500:
+                return r.content
+        if c["tipo"] == "video" and c.get("pequeno"):
+            salida = subprocess.run(
+                ["ffmpeg", "-loglevel", "error", "-ss", "1", "-i", c["pequeno"],
+                 "-frames:v", "1", "-vf", "scale=480:-1", "-f", "image2",
+                 "-c:v", "mjpeg", "pipe:1"], capture_output=True, timeout=60)
+            if salida.returncode == 0 and len(salida.stdout) > 500:
+                return salida.stdout
+    except Exception as error:
+        print("Error con la miniatura:", error)
     return None
+
+
+def revisar_con_gemini(parte, lista):
+    piezas = [{"text": (
+        "Eres editor de un noticiero colombiano. Esta es la noticia que se está leyendo:\n\n"
+        + parte["texto"] + "\n\n"
+        "Abajo hay imágenes numeradas de un banco de imágenes. Elige solo las que un "
+        "televidente vería claramente relacionadas con esta noticia: el mismo tema, "
+        "el mismo tipo de lugar o de hecho. Descarta las que no tengan relación, las que "
+        "muestren banderas o símbolos de un país que no corresponde, las que tengan textos "
+        "o logos grandes, y las que puedan confundir o parecer de otra noticia. "
+        "Devuelve solo un JSON así: {\"buenas\": [1, 4]}. Si ninguna sirve: {\"buenas\": []}."
+    )}]
+    validos = []
+    for c in lista:
+        datos = miniatura(c)
+        if datos:
+            validos.append(c)
+            piezas.append({"text": f"Imagen {len(validos)}:"})
+            piezas.append({"inline_data": {"mime_type": "image/jpeg",
+                                           "data": base64.b64encode(datos).decode()}})
+    if not validos:
+        return []
+    cuerpo = {"contents": [{"parts": piezas}],
+              "generationConfig": {"responseMimeType": "application/json"}}
+    for intento in range(3):
+        try:
+            r = requests.post(URL_GEMINI, params={"key": GEMINI}, json=cuerpo, timeout=180)
+            if r.status_code == 200:
+                numeros = leer_json(r).get("buenas", [])
+                elegidas = [validos[int(n) - 1] for n in numeros
+                            if str(n).isdigit() and 1 <= int(n) <= len(validos)]
+                print(f"Gemini aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
+                return elegidas
+            print("Gemini revisando respondió", r.status_code, r.text[:300])
+        except Exception as error:
+            print("Error revisando imágenes:", error)
+        time.sleep(30)
+    print("No se pudieron revisar las imágenes, uso todas")
+    return validos
+
+
+def material_de_parte(parte):
+    lista = []
+    vistos = set()
+    for termino in parte["busquedas"]:
+        for tipo in ("video", "foto"):
+            agregados = 0
+            for c in candidatos(tipo, termino):
+                clave = (c["tipo"], c["id"])
+                if clave in usados or clave in vistos:
+                    continue
+                lista.append(c)
+                vistos.add(clave)
+                agregados += 1
+                if agregados == 2:
+                    break
+    aprobados = revisar_con_gemini(parte, lista[:16])
+    time.sleep(5)
+    return aprobados
 
 
 def descargar(enlace, nombre):
@@ -134,6 +230,41 @@ def descargar(enlace, nombre):
     except Exception as error:
         print("Error descargando:", error)
     return None
+
+
+def bajar(numero, c):
+    usados.add((c["tipo"], c["id"]))
+    extension = ".mp4" if c["tipo"] == "video" else ".jpg"
+    return descargar(c["enlace"], f"material_{numero:03d}{extension}")
+
+
+def material_de_toma(numero, aprobados, neutras, k):
+    preferido = "video" if k % 2 == 0 else "foto"
+    orden = (preferido, "foto" if preferido == "video" else "video")
+    for tipo in orden:
+        for c in aprobados:
+            if c["tipo"] == tipo and (c["tipo"], c["id"]) not in usados:
+                archivo = bajar(numero, c)
+                if archivo:
+                    print(f"Toma {numero}: {tipo} aprobado")
+                    return tipo, archivo
+    for termino in neutras + NEUTRAS_GENERALES:
+        for tipo in orden:
+            for c in candidatos(tipo, termino):
+                if (c["tipo"], c["id"]) not in usados:
+                    archivo = bajar(numero, c)
+                    if archivo:
+                        print(f"Toma {numero}: {tipo} neutro de '{termino}'")
+                        return tipo, archivo
+                    break
+    if aprobados:
+        c = aprobados[k % len(aprobados)]
+        archivo = bajar(numero, c)
+        if archivo:
+            print(f"Toma {numero}: {c['tipo']} aprobado repetido")
+            return c["tipo"], archivo
+    print(f"Toma {numero}: sin material, va fondo azul")
+    return "color", None
 
 
 def rotulo(titulo, fecha, nombre):
@@ -182,23 +313,6 @@ def hacer_toma(numero, tipo, archivo, cuadros, capa):
     return salida
 
 
-def conseguir_material(numero, busquedas, k):
-    preferido = "video" if k % 2 == 0 else "foto"
-    otro = "foto" if preferido == "video" else "video"
-    for i in range(len(busquedas)):
-        termino = busquedas[(k + i) % len(busquedas)]
-        for tipo in (preferido, otro):
-            enlace = buscar(tipo, termino)
-            if enlace:
-                extension = ".mp4" if tipo == "video" else ".jpg"
-                archivo = descargar(enlace, f"material_{numero:03d}{extension}")
-                if archivo:
-                    print(f"Toma {numero}: {tipo} de '{termino}'")
-                    return tipo, archivo
-    print(f"Toma {numero}: sin material, va fondo azul")
-    return "color", None
-
-
 def principal():
     print("Clave de Pixabay: empieza con", PIXABAY[:4], "y tiene", len(PIXABAY), "caracteres")
     with open("guion.txt", encoding="utf-8") as archivo:
@@ -214,13 +328,14 @@ def principal():
     for indice, parte in enumerate(partes):
         capa = f"rotulo_{indice:02d}.png"
         rotulo(parte["titulo"], fecha, capa)
+        aprobados = material_de_parte(parte)
         duracion = total * pesos[indice] / suma
         cantidad = max(1, round(duracion / SEGUNDOS_POR_TOMA))
         for k in range(cantidad):
             inicio = round(tiempo * FPS)
             tiempo += duracion / cantidad
             cuadros = max(1, round(tiempo * FPS) - inicio)
-            tipo, archivo = conseguir_material(numero, parte["busquedas"], k)
+            tipo, archivo = material_de_toma(numero, aprobados, parte["neutras"], k)
             tomas.append(hacer_toma(numero, tipo, archivo, cuadros, capa))
             numero += 1
     with open("lista.txt", "w") as lista:
