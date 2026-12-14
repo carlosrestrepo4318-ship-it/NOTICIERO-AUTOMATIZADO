@@ -1,5 +1,9 @@
 import os
+import time
+import calendar
 import urllib.parse
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import feedparser
 import requests
 
@@ -19,8 +23,18 @@ SALUD = TEMA + "HEALTH?" + COLOMBIA[1:]
 TECNOLOGIA = TEMA + "TECHNOLOGY?" + COLOMBIA[1:]
 FARANDULA = TEMA + "ENTERTAINMENT?" + COLOMBIA[1:]
 
+# Solo noticias publicadas en las ultimas 24 horas
+LIMITE = time.time() - 24 * 3600
+
+def es_reciente(entrada):
+    fecha = entrada.get("published_parsed") or entrada.get("updated_parsed")
+    return bool(fecha) and calendar.timegm(fecha) >= LIMITE
+
 def titulares(url, cantidad):
-    return "\n".join("- " + e.title for e in feedparser.parse(url).entries[:cantidad])
+    entradas = [e for e in feedparser.parse(url).entries if es_reciente(e)]
+    # Las mas nuevas primero
+    entradas.sort(key=lambda e: calendar.timegm(e.get("published_parsed") or e.get("updated_parsed")), reverse=True)
+    return "\n".join("- " + e.title for e in entradas[:cantidad])
 
 lista_nacional = titulares(NACIONALES, 6)
 lista_internacional = titulares(INTERNACIONALES, 4)
@@ -32,8 +46,25 @@ lista_otros = "\n".join([
     titulares(FARANDULA, 3),
 ])
 
+# Saludo segun la hora de Colombia
+ahora = datetime.now(ZoneInfo("America/Bogota"))
+if ahora.hour < 12:
+    saludo = "Buenos días"
+elif ahora.hour < 19:
+    saludo = "Buenas tardes"
+else:
+    saludo = "Buenas noches"
+
+DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+         "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+fecha_hoy = f"{DIAS[ahora.weekday()]} {ahora.day} de {MESES[ahora.month - 1]} de {ahora.year}"
+
 prompt = f"""Eres el redactor de un noticiero colombiano serio. Con estos titulares
 escribe un guion para leer en voz alta de unos 3 a 4 minutos, en español.
+Hoy es {fecha_hoy}.
+Empieza el guion exactamente con "{saludo}". No uses ningún otro saludo
+ni digas otra parte del día distinta.
 Orden: saludo, noticias nacionales, noticias internacionales,
 deportes nacionales, deportes internacionales, otros temas y despedida.
 Escoge las 5 nacionales y las 3 internacionales más importantes.
@@ -42,6 +73,7 @@ entre salud, tecnología y farándula; ignora las demás.
 Cuando sea útil, menciona el medio que dio la noticia.
 No inventes datos que no estén en los titulares.
 Usa frases cortas. Si dos titulares hablan de lo mismo, menciónalo una sola vez.
+Si una sección no tiene titulares, sáltala sin mencionarla.
 Escribe solo el texto que se va a leer, sin acotaciones.
 
 Noticias nacionales:
