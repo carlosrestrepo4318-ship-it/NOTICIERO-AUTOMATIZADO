@@ -31,6 +31,7 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
 
 usados = set()
 cache = {}
+sin_cupo = False
 creditos = []
 
 
@@ -147,21 +148,27 @@ def silencios():
                        capture_output=True, text=True)
     inicios = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
     finales = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
-    return [(a + b) / 2 for a, b in zip(inicios, finales)]
+    # (punto medio del silencio, cuanto dura)
+    return [((a + b) / 2, b - a) for a, b in zip(inicios, finales)]
 
 
 def puntos_de_corte(partes, total):
     pesos = [max(len(p["texto"]), 1) for p in partes]
-    suma = sum(pesos)
     pausas = silencios()
     print("Silencios encontrados en la voz:", len(pausas))
     cortes = [0.0]
-    acumulado = 0
-    for peso in pesos[:-1]:
-        acumulado += peso
-        estimado = total * acumulado / suma
-        cercanos = [s for s in pausas if abs(s - estimado) <= 6 and s > cortes[-1] + 1]
-        corte = min(cercanos, key=lambda s: abs(s - estimado)) if cercanos else estimado
+    for i in range(len(pesos) - 1):
+        # Se calcula desde el ultimo corte real, para que el error no se acumule
+        restante = total - cortes[-1]
+        estimado = cortes[-1] + restante * pesos[i] / sum(pesos[i:])
+        cercanos = [(s, d) for s, d in pausas
+                    if abs(s - estimado) <= 8 and s > cortes[-1] + 2]
+        if cercanos:
+            # La pausa mas larga cerca del estimado: es el final de una noticia,
+            # no una coma a mitad de frase
+            corte = max(cercanos, key=lambda x: x[1] - 0.04 * abs(x[0] - estimado))[0]
+        else:
+            corte = estimado
         corte = max(corte, cortes[-1] + 1)
         cortes.append(min(corte, total - 0.5))
     cortes.append(total)
@@ -294,6 +301,10 @@ def miniatura(c):
 
 
 def revisar_con_gemini(parte, lista):
+    global sin_cupo
+    if sin_cupo:
+        print("Sin cupo de Gemini, uso las del tema sin revisar:", parte["titulo"])
+        return [c for c in lista if not c.get("persona")][:6]
     pais = parte["pais"]
     if es_colombia(pais):
         regla_pais = (
@@ -347,6 +358,9 @@ def revisar_con_gemini(parte, lista):
                 print(f"Gemini aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
                 return elegidas
             print("Gemini revisando respondió", r.status_code, r.text[:300])
+            if r.status_code == 429:
+                sin_cupo = True
+                break
         except Exception as error:
             print("Error revisando imágenes:", error)
         time.sleep(60)
