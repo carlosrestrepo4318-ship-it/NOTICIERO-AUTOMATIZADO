@@ -175,7 +175,7 @@ def sonido_transicion():
     formula = ("0.22*sin(2*PI*880*t)*exp(-5*t)+0.16*sin(2*PI*1320*t)*exp(-6*t)"
                "+0.12*sin(2*PI*660*(t-0.15))*exp(-5*(t-0.15))*gte(t,0.15)")
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
-                    f"aevalsrc=´{formula}´:s=44100:d={SEGUNDOS_TRANSICION}",
+                    f"aevalsrc='{formula}':s=44100:d={SEGUNDOS_TRANSICION}",
                     "-ac", "2", "-c:a", "pcm_s16le", "transicion.wav"], check=True)
     return duracion("transicion.wav")
 
