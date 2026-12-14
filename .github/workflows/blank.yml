@@ -5,14 +5,17 @@ on:
     - cron: "0 12 * * *"
   workflow_dispatch:
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   noticiero:
     runs-on: ubuntu-latest
     steps:
       - name: descargar el proyecto
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: preparar python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: instalar librerias
@@ -34,7 +37,7 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
         run: python video.py
       - name: guardar el noticiero
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: noticiero
           path: |
