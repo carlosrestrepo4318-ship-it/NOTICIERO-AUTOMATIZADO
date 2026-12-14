@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import datetime
@@ -7,8 +8,10 @@ from zoneinfo import ZoneInfo
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
-GEMINI = os.environ["GEMINI_API_KEY"]
-PIXABAY = os.environ["PIXABAY_API_KEY"]
+GEMINI = os.environ["GEMINI_API_KEY"].strip()
+CLAVE_PIXABAY = os.environ["PIXABAY_API_KEY"]
+ENCONTRADAS = re.findall(r"\d+-[0-9a-fA-F]{20,}", CLAVE_PIXABAY)
+PIXABAY = ENCONTRADAS[0] if ENCONTRADAS else CLAVE_PIXABAY.strip()
 ANCHO, ALTO, FPS = 1920, 1080, 30
 SEGUNDOS_POR_TOMA = 5
 FUENTE = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
@@ -197,6 +200,7 @@ def conseguir_material(numero, busquedas, k):
 
 
 def principal():
+    print("Clave de Pixabay: empieza con", PIXABAY[:4], "y tiene", len(PIXABAY), "caracteres")
     with open("guion.txt", encoding="utf-8") as archivo:
         guion = archivo.read()
     total = duracion_audio() + 0.5
