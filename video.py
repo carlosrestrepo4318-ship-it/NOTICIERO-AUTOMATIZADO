@@ -1005,6 +1005,27 @@ def guardar_creditos():
     print("Créditos guardados:", len(creditos))
 
 
+
+def poner_intro(ruta_intro, comando="ffmpeg"):
+    # Pone la entrada del búho al comienzo del noticiero, si el archivo existe
+    if not os.path.exists(ruta_intro):
+        print("No encontré la entrada", ruta_intro, "- el noticiero sale sin ella")
+        return
+    print("Poniendo la entrada del búho al comienzo...")
+    os.replace("noticiero.mp4", "noticiero_sin_intro.mp4")
+    filtro = ("[0:v]scale=1920:1080,fps=30,setsar=1,format=yuv420p[v0];"
+              "[1:v]scale=1920:1080,fps=30,setsar=1,format=yuv420p[v1];"
+              "[0:a]aresample=44100,aformat=channel_layouts=stereo[a0];"
+              "[1:a]aresample=44100,aformat=channel_layouts=stereo[a1];"
+              "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]")
+    r = subprocess.run([comando, "-y", "-loglevel", "error", "-i", ruta_intro, "-i", "noticiero_sin_intro.mp4",
+                        "-filter_complex", filtro, "-map", "[v]", "-map", "[a]",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                        "-c:a", "aac", "-b:a", "160k", "noticiero.mp4"])
+    if r.returncode != 0:
+        print("No pude poner la entrada; dejo el noticiero sin ella")
+        os.replace("noticiero_sin_intro.mp4", "noticiero.mp4")
+
 def principal():
     with open("guion.txt", encoding="utf-8") as archivo:
         guion = archivo.read()
@@ -1059,6 +1080,7 @@ def principal():
                     "-f", "concat", "-safe", "0", "-i", "lista_audio.txt",
                     "-map", "0:v", "-map", "1:a", "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "160k", "-shortest", "noticiero.mp4"], check=True)
+    poner_intro("intro.mp4")
     guardar_creditos()
     print("Video listo con", len(tomas), "tomas y", len(partes) - 1, "transiciones")
 
