@@ -104,6 +104,7 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
 usados = set()
 cache = {}
 sin_cupo = False
+gemini_fallas = 0
 creditos = []
 
 
@@ -438,10 +439,14 @@ def revisar_con_gemini(parte, lista):
         return []
     cuerpo = {"contents": [{"parts": piezas}],
               "generationConfig": {"responseMimeType": "application/json"}}
-    for intento in range(3):
+    global gemini_fallas
+    # Si Gemini ya falló en dos noticias seguidas, no se pierde tiempo esperándolo: va directo Groq
+    intentos_gemini = 0 if (GROQ and gemini_fallas >= 2) else (1 if GROQ else 3)
+    for intento in range(intentos_gemini):
         try:
-            r = requests.post(url_gemini(intento), params={"key": GEMINI}, json=cuerpo, timeout=180)
+            r = requests.post(url_gemini(intento), params={"key": GEMINI}, json=cuerpo, timeout=120)
             if r.status_code == 200:
+                gemini_fallas = 0
                 numeros = leer_json(r).get("buenas", [])
                 elegidas = [validos[int(n) - 1] for n in numeros
                             if str(n).isdigit() and 1 <= int(n) <= len(validos)]
@@ -453,7 +458,10 @@ def revisar_con_gemini(parte, lista):
                 break
         except Exception as error:
             print("Error revisando imágenes:", error)
-        time.sleep(60)
+        if intento < intentos_gemini - 1:
+            time.sleep(60)
+    if intentos_gemini:
+        gemini_fallas += 1
     if GROQ:
         print("Reviso las imágenes con Groq:", parte["titulo"])
         instrucciones = piezas[0]["text"]
