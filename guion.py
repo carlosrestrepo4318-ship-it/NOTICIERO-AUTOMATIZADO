@@ -60,6 +60,8 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 fecha_hoy = f"{DIAS[ahora.weekday()]} {ahora.day} de {MESES[ahora.month - 1]} de {ahora.year}"
 
+DESPEDIDA = "Gracias por acompañarnos. Esto fue todo por hoy. Hasta mañana."
+
 prompt = f"""Eres el redactor de un noticiero colombiano serio. Con estos titulares
 escribe un guion para leer en voz alta de unos 3 a 4 minutos, en español.
 Hoy es {fecha_hoy}.
@@ -78,6 +80,8 @@ tal como aparecen en el titular, junto con su cargo; nunca la llames solo
 Usa frases cortas. Si dos titulares hablan de lo mismo, menciónalo una sola vez.
 Si una sección no tiene titulares, sáltala sin mencionarla.
 Escribe solo el texto que se va a leer, sin acotaciones.
+Termina SIEMPRE con esta despedida exacta, como última frase:
+"{DESPEDIDA}"
 
 Noticias nacionales:
 {lista_nacional}
@@ -98,6 +102,7 @@ modelo = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
 import time
 guion = None
+incompleto = ""
 modelos = [modelo, "gemini-flash-lite-latest", modelo, "gemini-pro-latest", "gemini-flash-lite-latest", modelo]
 for intento, este_modelo in enumerate(modelos, 1):
     # Si Gemini está ocupado (503) o tarda, se espera y se prueba otro modelo de Gemini
@@ -111,14 +116,24 @@ for intento, este_modelo in enumerate(modelos, 1):
             timeout=180,
         )
         if respuesta.status_code == 200:
-            guion = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"]
-            break
-        print(f"Intento {intento}: Gemini respondió {respuesta.status_code}", respuesta.text[:200])
+            texto = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            if "Hasta mañana" in texto[-200:]:
+                guion = texto
+                break
+            print(f"Intento {intento}: el guion llegó incompleto (sin despedida), pruebo otra vez")
+            if len(texto) > len(incompleto):
+                incompleto = texto
+        else:
+            print(f"Intento {intento}: Gemini respondió {respuesta.status_code}", respuesta.text[:200])
     except Exception as error:
         print(f"Intento {intento}: Gemini no respondió a tiempo:", error)
     if intento < len(modelos):
         print("Espero 45 segundos y pruebo de nuevo...")
         time.sleep(45)
+if guion is None and incompleto:
+    # Último recurso: se usa el guion más largo y se le pone la despedida
+    print("Uso el guion más completo que llegó y le agrego la despedida")
+    guion = incompleto.rstrip() + "\n\n" + DESPEDIDA
 if guion is None:
     raise SystemExit("Gemini no pudo escribir el guion: está saturado. Intentar más tarde.")
 
