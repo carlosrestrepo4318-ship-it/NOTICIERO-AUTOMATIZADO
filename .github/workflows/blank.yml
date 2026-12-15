@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: "0 12 * * *"
   workflow_dispatch:
+    inputs:
+      solo_video:
+        description: "Reusar el guion y la voz del último noticiero (no gasta voz)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -23,12 +32,23 @@ jobs:
           pip install feedparser requests pillow
           sudo apt-get update
           sudo apt-get install -y ffmpeg
+      - name: traer guion y voz del último noticiero
+        if: ${{ inputs.solo_video }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ID=$(gh run list -R ${{ github.repository }} --workflow blank.yml --status success -L 1 --json databaseId --jq '.[0].databaseId')
+          echo "Reuso el noticiero de la corrida $ID"
+          gh run download $ID -R ${{ github.repository }} -n noticiero -D anterior
+          cp anterior/guion.txt anterior/noticiero.mp3 .
       - name: escribir el guion
+        if: ${{ !inputs.solo_video }}
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: python guion.py
       - name: crear la voz
+        if: ${{ !inputs.solo_video }}
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python voz.py
