@@ -98,14 +98,17 @@ modelo = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
 import time
 guion = None
-for intento in range(1, 6):
-    # Si Gemini tarda, está ocupado o falla, se espera y se vuelve a intentar
+modelos = [modelo, "gemini-flash-lite-latest", modelo, "gemini-pro-latest", "gemini-flash-lite-latest", modelo]
+for intento, este_modelo in enumerate(modelos, 1):
+    # Si Gemini está ocupado (503) o tarda, se espera y se prueba otro modelo de Gemini
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{este_modelo}:generateContent"
+    print(f"Intento {intento} con {este_modelo}")
     try:
         respuesta = requests.post(
             url,
             headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
             json={"contents": [{"parts": [{"text": prompt}]}]},
-            timeout=300,
+            timeout=180,
         )
         if respuesta.status_code == 200:
             guion = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -113,11 +116,11 @@ for intento in range(1, 6):
         print(f"Intento {intento}: Gemini respondió {respuesta.status_code}", respuesta.text[:200])
     except Exception as error:
         print(f"Intento {intento}: Gemini no respondió a tiempo:", error)
-    if intento < 5:
-        print("Espero 60 segundos y vuelvo a intentar...")
-        time.sleep(60)
+    if intento < len(modelos):
+        print("Espero 45 segundos y pruebo de nuevo...")
+        time.sleep(45)
 if guion is None:
-    raise SystemExit("Gemini no pudo escribir el guion después de 5 intentos")
+    raise SystemExit("Gemini no pudo escribir el guion: está saturado. Intentar más tarde.")
 
 with open("guion.txt", "w", encoding="utf-8") as f:
     f.write(guion)
