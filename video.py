@@ -459,9 +459,9 @@ def revisar_con_gemini(parte, lista):
         instrucciones = piezas[0]["text"]
         pares = [(piezas[k]["text"], piezas[k + 1]["inline_data"]) for k in range(1, len(piezas) - 1, 2)]
         elegidas, ok = [], False
-        for inicio in range(0, len(pares), 5):
+        for inicio in range(0, len(pares), 3):
             contenido = [{"type": "text", "text": instrucciones}]
-            for n, (etiqueta, imagen) in enumerate(pares[inicio:inicio + 5], 1):
+            for n, (etiqueta, imagen) in enumerate(pares[inicio:inicio + 3], 1):
                 contenido.append({"type": "text", "text": re.sub(r"^Imagen \d+", f"Imagen {n}", etiqueta)})
                 contenido.append({"type": "image_url", "image_url": {
                     "url": f"data:{imagen['mime_type']};base64,{imagen['data']}"}})
@@ -469,7 +469,7 @@ def revisar_con_gemini(parte, lista):
             if datos is None:
                 continue
             ok = True
-            grupo = validos[inicio:inicio + 5]
+            grupo = validos[inicio:inicio + 3]
             elegidas += [grupo[int(n) - 1] for n in datos.get("buenas", [])
                          if str(n).isdigit() and 1 <= int(n) <= len(grupo)]
         if ok:
