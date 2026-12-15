@@ -1079,9 +1079,10 @@ def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_sua
                   f"crop={ANCHO}:{ALTO},fps={FPS},setsar=1[b];" + final)
     elif tipo == "foto":
         entrada = ["-loop", "1", "-framerate", str(FPS), "-i", archivo]
-        filtro = (f"[0:v]scale=2400:1350:force_original_aspect_ratio=increase,"
-                  f"crop=2400:1350:(iw-2400)/2:(ih-1350)/4,"
-                  f"zoompan=z='1+0.12*on/{cuadros}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+        # Se agranda mucho antes del acercamiento para que el movimiento sea suave y no vibre
+        filtro = (f"[0:v]scale=4800:2700:force_original_aspect_ratio=increase:flags=bicubic,"
+                  f"crop=4800:2700:(iw-4800)/2:(ih-2700)/4,"
+                  f"zoompan=z='1+0.08*on/{cuadros}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
                   f":d=1:s={ANCHO}x{ALTO}:fps={FPS},setsar=1[b];" + final)
     else:
         entrada = ["-f", "lavfi", "-i", f"color=c=0x0b2447:s={ANCHO}x{ALTO}:r={FPS}"]
@@ -1139,6 +1140,14 @@ def principal():
     total_voz = duracion("noticiero.mp3")
     fecha = fecha_hoy()
     partes = dividir_guion(guion)
+    # La despedida va pegada a la última noticia: sin cortinilla ni letrero aparte
+    if len(partes) > 2:
+        ultima_parte = partes[-1]
+        if (ultima_parte.get("seccion") == "despedida" or "despedida" in ultima_parte["titulo"].lower()
+                or ("hasta mañana" in ultima_parte["texto"].lower() and len(ultima_parte["texto"]) < 300)):
+            partes[-2]["texto"] += " " + ultima_parte["texto"]
+            partes.pop()
+            print("La despedida quedó unida a la última noticia")
     cortes = puntos_de_corte(partes, total_voz)
     voces = []
     for i in range(len(partes)):
