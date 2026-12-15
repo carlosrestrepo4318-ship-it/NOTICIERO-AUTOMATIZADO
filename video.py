@@ -19,6 +19,13 @@ SEGUNDOS_POR_TOMA = 5
 SEGUNDOS_TRANSICION = 1.8
 FUENTE = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 URL_GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
+MODELOS_GEMINI = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest"]
+
+
+def url_gemini(intento):
+    # Si un modelo de Gemini está saturado (503), el siguiente intento usa otro
+    modelo = MODELOS_GEMINI[intento % len(MODELOS_GEMINI)]
+    return f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
 WIKI = "https://commons.wikimedia.org/w/api.php"
 CABECERA = {"User-Agent": "NoticieroAutomatizado/1.0 (proyecto personal en GitHub Actions)"}
 NEUTRAS_COLOMBIA = ["bogota", "colombia landscape", "medellin city", "cartagena colombia"]
@@ -118,9 +125,9 @@ def dividir_guion(guion):
     )
     cuerpo = {"contents": [{"parts": [{"text": prompt}]}],
               "generationConfig": {"responseMimeType": "application/json"}}
-    for intento in range(4):
+    for intento in range(6):
         try:
-            r = requests.post(URL_GEMINI, params={"key": GEMINI}, json=cuerpo, timeout=180)
+            r = requests.post(url_gemini(intento), params={"key": GEMINI}, json=cuerpo, timeout=180)
             if r.status_code == 200:
                 buenas = []
                 for p in leer_json(r):
@@ -354,7 +361,7 @@ def revisar_con_gemini(parte, lista):
               "generationConfig": {"responseMimeType": "application/json"}}
     for intento in range(3):
         try:
-            r = requests.post(URL_GEMINI, params={"key": GEMINI}, json=cuerpo, timeout=180)
+            r = requests.post(url_gemini(intento), params={"key": GEMINI}, json=cuerpo, timeout=180)
             if r.status_code == 200:
                 numeros = leer_json(r).get("buenas", [])
                 elegidas = [validos[int(n) - 1] for n in numeros
