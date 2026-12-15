@@ -60,20 +60,28 @@ def preguntar_groq(contenido, vista=False):
     # Devuelve el JSON que responde Groq, o None si no se pudo
     if not GROQ:
         return None
-    modelo = elegir_groq(MODELOS_GROQ_VISTA if vista else MODELOS_GROQ_TEXTO)
-    cuerpo = {"model": modelo, "messages": [{"role": "user", "content": contenido}], "temperature": 0.2}
-    if not vista:
-        cuerpo["response_format"] = {"type": "json_object"}
+    preferidos = MODELOS_GROQ_VISTA if vista else MODELOS_GROQ_TEXTO
+    primero = elegir_groq(preferidos)
+    orden = [primero] + [m for m in preferidos if m != primero and m in disponibles_groq()]
     for intento in range(3):
+        modelo = orden[intento % len(orden)]
+        cuerpo = {"model": modelo, "messages": [{"role": "user", "content": contenido}],
+                  "temperature": 0.2, "max_tokens": 8000}
         try:
             r = requests.post(URL_GROQ + "/chat/completions", headers={"Authorization": "Bearer " + GROQ},
                               json=cuerpo, timeout=180)
             if r.status_code == 200:
                 texto = r.json()["choices"][0]["message"]["content"] or ""
                 texto = re.sub(r"<think>.*?</think>", "", texto, flags=re.S)
-                encontrado = re.search(r"\{.*\}", texto, re.S)
-                if encontrado:
-                    return json.loads(encontrado.group(0))
+                texto = texto.replace("```json", "").replace("```", "")
+                inicio = min([i for i in (texto.find("{"), texto.find("[")) if i >= 0] or [-1])
+                fin = max(texto.rfind("}"), texto.rfind("]"))
+                if inicio >= 0 and fin > inicio:
+                    try:
+                        datos = json.loads(texto[inicio:fin + 1])
+                        return {"partes": datos} if isinstance(datos, list) else datos
+                    except Exception as error:
+                        print("Groq mandó un JSON mal hecho, pruebo otra vez:", error)
             else:
                 print("Groq respondió", r.status_code, r.text[:200])
                 if r.status_code in (401, 403):
