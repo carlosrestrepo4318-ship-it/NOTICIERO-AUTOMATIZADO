@@ -130,6 +130,28 @@ for intento, este_modelo in enumerate(modelos, 1):
     if intento < len(modelos):
         print("Espero 45 segundos y pruebo de nuevo...")
         time.sleep(45)
+GROQ = os.environ.get("GROQ_API_KEY", "").strip()
+if guion is None and GROQ:
+    # Respaldo: si Gemini no pudo, escribe el guion Groq (gratis)
+    for modelo_groq in ["openai/gpt-oss-120b", "llama-3.3-70b-versatile"]:
+        print("Gemini no pudo; escribo el guion con Groq,", modelo_groq)
+        try:
+            r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+                              headers={"Authorization": "Bearer " + GROQ},
+                              json={"model": modelo_groq, "temperature": 0.4,
+                                    "messages": [{"role": "user", "content": prompt}]},
+                              timeout=180)
+            if r.status_code == 200:
+                texto = (r.json()["choices"][0]["message"]["content"] or "").strip()
+                if "Hasta mañana" in texto[-200:]:
+                    guion = texto
+                    break
+                if len(texto) > len(incompleto):
+                    incompleto = texto
+            else:
+                print("Groq respondió", r.status_code, r.text[:200])
+        except Exception as error:
+            print("Error con Groq:", error)
 if guion is None and incompleto:
     # Último recurso: se usa el guion más largo y se le pone la despedida
     print("Uso el guion más completo que llegó y le agrego la despedida")

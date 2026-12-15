@@ -26,6 +26,62 @@ def url_gemini(intento):
     # Si un modelo de Gemini está saturado (503), el siguiente intento usa otro
     modelo = MODELOS_GEMINI[intento % len(MODELOS_GEMINI)]
     return f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
+
+
+# ---------- Groq: respaldo gratis cuando Gemini está saturado ----------
+GROQ = os.environ.get("GROQ_API_KEY", "").strip()
+URL_GROQ = "https://api.groq.com/openai/v1"
+MODELOS_GROQ_TEXTO = ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "qwen/qwen3.8-27b"]
+MODELOS_GROQ_VISTA = ["qwen/qwen3.8-27b", "meta-models/muse-spark-open", "qwen/qwen3.6-27b",
+                      "meta-llama/llama-4-scout-17b-16e-instruct"]
+modelos_groq = None
+
+
+def disponibles_groq():
+    global modelos_groq
+    if modelos_groq is None:
+        try:
+            r = requests.get(URL_GROQ + "/models", headers={"Authorization": "Bearer " + GROQ}, timeout=30)
+            modelos_groq = [m["id"] for m in r.json().get("data", [])] if r.status_code == 200 else []
+        except Exception:
+            modelos_groq = []
+    return modelos_groq
+
+
+def elegir_groq(preferidos):
+    hay = disponibles_groq()
+    for m in preferidos:
+        if m in hay:
+            return m
+    return preferidos[0]
+
+
+def preguntar_groq(contenido, vista=False):
+    # Devuelve el JSON que responde Groq, o None si no se pudo
+    if not GROQ:
+        return None
+    modelo = elegir_groq(MODELOS_GROQ_VISTA if vista else MODELOS_GROQ_TEXTO)
+    cuerpo = {"model": modelo, "messages": [{"role": "user", "content": contenido}], "temperature": 0.2}
+    if not vista:
+        cuerpo["response_format"] = {"type": "json_object"}
+    for intento in range(3):
+        try:
+            r = requests.post(URL_GROQ + "/chat/completions", headers={"Authorization": "Bearer " + GROQ},
+                              json=cuerpo, timeout=180)
+            if r.status_code == 200:
+                texto = r.json()["choices"][0]["message"]["content"] or ""
+                texto = re.sub(r"<think>.*?</think>", "", texto, flags=re.S)
+                encontrado = re.search(r"\{.*\}", texto, re.S)
+                if encontrado:
+                    return json.loads(encontrado.group(0))
+            else:
+                print("Groq respondió", r.status_code, r.text[:200])
+                if r.status_code in (401, 403):
+                    return None
+        except Exception as error:
+            print("Error con Groq:", error)
+        time.sleep(15)
+    return None
 WIKI = "https://commons.wikimedia.org/w/api.php"
 CABECERA = {"User-Agent": "NoticieroAutomatizado/1.0 (proyecto personal en GitHub Actions)"}
 NEUTRAS_COLOMBIA = ["bogota", "colombia landscape", "medellin city", "cartagena colombia"]
@@ -125,28 +181,43 @@ def dividir_guion(guion):
     )
     cuerpo = {"contents": [{"parts": [{"text": prompt}]}],
               "generationConfig": {"responseMimeType": "application/json"}}
-    for intento in range(6):
+
+    def armar(lista):
+        buenas = []
+        for p in lista:
+            if p.get("texto") and p.get("busquedas"):
+                pais = str(p.get("pais") or "Colombia")
+                buenas.append({"titulo": str(p.get("titulo") or "NOTICIERO"),
+                               "texto": str(p["texto"]),
+                               "pais": pais,
+                               "seccion": str(p.get("seccion") or ""),
+                               "busquedas": [str(b) for b in p["busquedas"]][:4],
+                               "personajes": [str(b) for b in (p.get("personajes") or [])][:3],
+                               "neutras": [str(b) for b in (p.get("neutras") or [])][:2]
+                               or neutras_del_pais(pais)})
+
+        return buenas
+
+    for intento in range(4):
         try:
             r = requests.post(url_gemini(intento), params={"key": GEMINI}, json=cuerpo, timeout=180)
             if r.status_code == 200:
-                buenas = []
-                for p in leer_json(r):
-                    if p.get("texto") and p.get("busquedas"):
-                        pais = str(p.get("pais") or "Colombia")
-                        buenas.append({"titulo": str(p.get("titulo") or "NOTICIERO"),
-                                       "texto": str(p["texto"]),
-                                       "pais": pais,
-                                       "seccion": str(p.get("seccion") or ""),
-                                       "busquedas": [str(b) for b in p["busquedas"]][:4],
-                                       "personajes": [str(b) for b in (p.get("personajes") or [])][:3],
-                                       "neutras": [str(b) for b in (p.get("neutras") or [])][:2]
-                                       or neutras_del_pais(pais)})
+                buenas = armar(leer_json(r))
                 if buenas:
                     return buenas
             print("Gemini respondió", r.status_code, r.text[:300])
         except Exception as error:
             print("Error dividiendo el guion:", error)
         time.sleep(30)
+    if GROQ:
+        print("Gemini no respondió; divido el guion con Groq")
+        datos = preguntar_groq(prompt + "\n\nDevuelve un objeto JSON así: {\"partes\": [ ...las partes... ]}")
+        if datos:
+            lista = datos.get("partes") if isinstance(datos, dict) else datos
+            buenas = armar(lista or [])
+            if buenas:
+                print("Groq dividió el guion en", len(buenas), "partes")
+                return buenas
     print("Uso búsquedas generales porque Gemini no respondió")
     return [{"titulo": "NOTICIERO", "texto": guion, "pais": "Colombia",
              "busquedas": ["bogota city", "colombia landscape", "medellin city", "cali colombia"],
@@ -313,7 +384,7 @@ def miniatura(c):
 
 def revisar_con_gemini(parte, lista):
     global sin_cupo
-    if sin_cupo:
+    if sin_cupo and not GROQ:
         print("Sin cupo de Gemini, uso las del tema sin revisar:", parte["titulo"])
         return [c for c in lista if not c.get("persona")][:6]
     pais = parte["pais"]
@@ -375,6 +446,27 @@ def revisar_con_gemini(parte, lista):
         except Exception as error:
             print("Error revisando imágenes:", error)
         time.sleep(60)
+    if GROQ:
+        print("Reviso las imágenes con Groq:", parte["titulo"])
+        instrucciones = piezas[0]["text"]
+        pares = [(piezas[k]["text"], piezas[k + 1]["inline_data"]) for k in range(1, len(piezas) - 1, 2)]
+        elegidas, ok = [], False
+        for inicio in range(0, len(pares), 5):
+            contenido = [{"type": "text", "text": instrucciones}]
+            for n, (etiqueta, imagen) in enumerate(pares[inicio:inicio + 5], 1):
+                contenido.append({"type": "text", "text": re.sub(r"^Imagen \d+", f"Imagen {n}", etiqueta)})
+                contenido.append({"type": "image_url", "image_url": {
+                    "url": f"data:{imagen['mime_type']};base64,{imagen['data']}"}})
+            datos = preguntar_groq(contenido, vista=True)
+            if datos is None:
+                continue
+            ok = True
+            grupo = validos[inicio:inicio + 5]
+            elegidas += [grupo[int(n) - 1] for n in datos.get("buenas", [])
+                         if str(n).isdigit() and 1 <= int(n) <= len(grupo)]
+        if ok:
+            print(f"Groq aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
+            return elegidas
     print("No se pudieron revisar las imágenes, uso las del tema sin revisar")
     return [c for c in validos if not c.get("persona")][:6]
 
