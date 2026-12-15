@@ -35,7 +35,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-        run: python video.py
+        run: python -u video.py
       - name: guardar el noticiero
         uses: actions/upload-artifact@v5
         with:
