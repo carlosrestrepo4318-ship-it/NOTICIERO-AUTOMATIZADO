@@ -48,21 +48,24 @@ def disponibles_groq():
     return modelos_groq
 
 
-def elegir_groq(preferidos):
+def orden_groq(preferidos, vista):
+    # Modelos que Groq tiene hoy: primero los preferidos, luego otros parecidos
     hay = disponibles_groq()
-    for m in preferidos:
-        if m in hay:
-            return m
-    return preferidos[0]
+    lista = [m for m in preferidos if m in hay]
+    claves = ("vision", "scout", "maverick", "-vl", "llava", "qwen") if vista else ("gpt-oss", "llama-3.3", "70b")
+    lista += [m for m in hay if m not in lista and any(c in m.lower() for c in claves)]
+    return lista or list(preferidos)
+
+
+def elegir_groq(preferidos):
+    return orden_groq(preferidos, preferidos is MODELOS_GROQ_VISTA)[0]
 
 
 def preguntar_groq(contenido, vista=False):
     # Devuelve el JSON que responde Groq, o None si no se pudo
     if not GROQ:
         return None
-    preferidos = MODELOS_GROQ_VISTA if vista else MODELOS_GROQ_TEXTO
-    primero = elegir_groq(preferidos)
-    orden = [primero] + [m for m in preferidos if m != primero and m in disponibles_groq()]
+    orden = orden_groq(MODELOS_GROQ_VISTA if vista else MODELOS_GROQ_TEXTO, vista)
     for intento in range(3):
         modelo = orden[intento % len(orden)]
         cuerpo = {"model": modelo, "messages": [{"role": "user", "content": contenido}],
