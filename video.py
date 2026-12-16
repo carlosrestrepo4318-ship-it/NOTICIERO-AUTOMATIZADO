@@ -3,6 +3,7 @@ import sys
 import re
 import json
 import time
+import math
 import base64
 import datetime
 import subprocess
@@ -87,6 +88,14 @@ def preguntar_groq(contenido, vista=False):
                         print("Groq mandó un JSON mal hecho, pruebo otra vez:", error)
             else:
                 print("Groq respondió", r.status_code, r.text[:200])
+                if r.status_code == 429:
+                    try:
+                        espera = min(60, float(r.headers.get("retry-after", 20)) + 2)
+                    except ValueError:
+                        espera = 22
+                    print(f"Groq pide esperar; espero {espera:.0f} segundos")
+                    time.sleep(espera)
+                    continue
                 if r.status_code in (401, 403):
                     return None
         except Exception as error:
@@ -477,6 +486,7 @@ def revisar_con_gemini(parte, lista):
                 contenido.append({"type": "image_url", "image_url": {
                     "url": f"data:{imagen['mime_type']};base64,{imagen['data']}"}})
             datos = preguntar_groq(contenido, vista=True)
+            time.sleep(8)  # Groq aguanta poco por minuto: pausa entre grupos
             if datos is None:
                 continue
             ok = True
@@ -1193,6 +1203,8 @@ def principal():
         nombre_voz, largo = voces[indice]
         audios.append(nombre_voz)
         cantidad = max(1, round(largo / SEGUNDOS_POR_TOMA))
+        # Si hay poco material, menos tomas y más largas (máximo 14 s cada una) en vez de repetir
+        cantidad = max(1, min(cantidad, max(len(aprobados), math.ceil(largo / 14))))
         for k in range(cantidad):
             inicio = round(tiempo * FPS)
             tiempo += largo / cantidad
