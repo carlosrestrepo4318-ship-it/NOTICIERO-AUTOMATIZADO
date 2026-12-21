@@ -5,6 +5,7 @@ import json
 import time
 import math
 import base64
+import io
 import datetime
 import subprocess
 from zoneinfo import ZoneInfo
@@ -23,10 +24,53 @@ URL_GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/gemini-fla
 MODELOS_GEMINI = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest"]
 
 
-def url_gemini(intento):
-    # Si un modelo de Gemini está saturado (503), el siguiente intento usa otro
-    modelo = MODELOS_GEMINI[intento % len(MODELOS_GEMINI)]
-    return f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
+# ---------- Límite de esperas: para que el noticiero nunca se demore horas ----------
+MINUTOS_MAX_IA = 25          # pasado este tiempo ya no se le pregunta más a la IA
+INICIO = time.time()
+agotados = set()             # modelos que ya no tienen cupo hoy: no se vuelven a llamar
+
+
+def queda_tiempo():
+    return time.time() - INICIO < MINUTOS_MAX_IA * 60
+
+
+def preguntar_gemini(piezas, vueltas=1, espera_max=180):
+    # Prueba los modelos de Gemini uno por uno (cada uno tiene su propio cupo gratis).
+    # Devuelve el JSON que responde, o None si ninguno pudo
+    cuerpo = {"contents": [{"parts": piezas}],
+              "generationConfig": {"responseMimeType": "application/json"}}
+    for vuelta in range(vueltas):
+        pausa = 0
+        for modelo in MODELOS_GEMINI:
+            if modelo in agotados or not queda_tiempo():
+                continue
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent",
+                    params={"key": GEMINI}, json=cuerpo, timeout=espera_max)
+                if r.status_code == 200:
+                    return leer_json(r)
+                print(f"Gemini ({modelo}) respondió", r.status_code, r.text[:200].replace("\n", " "))
+                if r.status_code == 429:
+                    pide = re.search(r'"retryDelay":\s*"([\d.]+)', r.text)
+                    segundos = float(pide.group(1)) if pide else 30
+                    if "PerDay" in r.text or segundos > 90:
+                        print(f"{modelo} ya no tiene cupo hoy; no lo llamo más")
+                        agotados.add(modelo)
+                    else:
+                        pausa = max(pausa, segundos + 1)
+                elif r.status_code in (400, 401, 403, 404):
+                    agotados.add(modelo)
+                else:
+                    pausa = max(pausa, 20)
+            except Exception as error:
+                # Sin mostrar la dirección, porque trae la clave
+                print(f"Error con Gemini ({modelo}):", type(error).__name__)
+                pausa = max(pausa, 10)
+        if vuelta < vueltas - 1 and pausa and queda_tiempo():
+            print(f"Espero {pausa:.0f} segundos y pruebo Gemini otra vez")
+            time.sleep(pausa)
+    return None
 
 
 # ---------- Groq: respaldo gratis cuando Gemini está saturado ----------
@@ -67,13 +111,20 @@ def preguntar_groq(contenido, vista=False):
     if not GROQ:
         return None
     orden = orden_groq(MODELOS_GROQ_VISTA if vista else MODELOS_GROQ_TEXTO, vista)
+    sin_pensar = vista
     for intento in range(3):
-        modelo = orden[intento % len(orden)]
+        orden = [m for m in orden if m not in agotados]
+        if not orden or not queda_tiempo():
+            return None
+        modelo = orden[0]
+        # Groq cuenta también lo que uno reserva para la respuesta: se pide solo lo necesario
         cuerpo = {"model": modelo, "messages": [{"role": "user", "content": contenido}],
-                  "temperature": 0.2, "max_tokens": 8000}
+                  "temperature": 0.2, "max_tokens": 1500 if vista else 4500}
+        if sin_pensar and "qwen" in modelo:
+            cuerpo["reasoning_effort"] = "none"
         try:
             r = requests.post(URL_GROQ + "/chat/completions", headers={"Authorization": "Bearer " + GROQ},
-                              json=cuerpo, timeout=180)
+                              json=cuerpo, timeout=90)
             if r.status_code == 200:
                 texto = r.json()["choices"][0]["message"]["content"] or ""
                 texto = re.sub(r"<think>.*?</think>", "", texto, flags=re.S)
@@ -86,22 +137,36 @@ def preguntar_groq(contenido, vista=False):
                         return {"partes": datos} if isinstance(datos, list) else datos
                     except Exception as error:
                         print("Groq mandó un JSON mal hecho, pruebo otra vez:", error)
-            else:
-                print("Groq respondió", r.status_code, r.text[:200])
-                if r.status_code == 429:
-                    try:
-                        espera = min(60, float(r.headers.get("retry-after", 20)) + 2)
-                    except ValueError:
-                        espera = 22
-                    print(f"Groq pide esperar; espero {espera:.0f} segundos")
-                    time.sleep(espera)
+                time.sleep(5)
+                continue
+            print(f"Groq ({modelo}) respondió", r.status_code, r.text[:200])
+            if r.status_code in (401, 403) and "model" not in r.text.lower():
+                agotados.update(orden)
+                return None
+            if r.status_code == 429:
+                try:
+                    espera = float(r.headers.get("retry-after", 20)) + 2
+                except ValueError:
+                    espera = 22
+                if espera > 90:
+                    # Si pide esperar mucho, es que se acabó el cupo del día: esperar no sirve
+                    print(f"{modelo} ya no tiene cupo hoy; no lo llamo más")
+                    agotados.add(modelo)
                     continue
-                if r.status_code in (401, 403):
-                    return None
+                print(f"Groq pide esperar; espero {espera:.0f} segundos")
+                time.sleep(espera)
+            elif r.status_code == 400 and "reasoning_effort" in cuerpo:
+                sin_pensar = False
+            elif 400 <= r.status_code < 500:
+                agotados.add(modelo)
+            else:
+                time.sleep(10)
         except Exception as error:
-            print("Error con Groq:", error)
-        time.sleep(15)
+            print("Error con Groq:", type(error).__name__)
+            time.sleep(10)
     return None
+
+
 WIKI = "https://commons.wikimedia.org/w/api.php"
 CABECERA = {"User-Agent": "NoticieroAutomatizado/1.0 (proyecto personal en GitHub Actions)"}
 NEUTRAS_COLOMBIA = ["bogota", "colombia landscape", "medellin city", "cartagena colombia"]
@@ -115,8 +180,6 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
 
 usados = set()
 cache = {}
-sin_cupo = False
-gemini_fallas = 0
 creditos = []
 
 
@@ -163,7 +226,8 @@ def leer_json(r):
 def dividir_guion(guion):
     prompt = (
         "Este es el guion de un noticiero colombiano. Divídelo en partes, en el mismo orden: "
-        "una para el saludo, una por cada noticia y una para la despedida. "
+        "una para el saludo (con los titulares que vienen en ese mismo párrafo), una por cada "
+        "noticia y una para la despedida. "
         "Devuelve solo un JSON: una lista de objetos con estas claves: "
         "\"titulo\": titular corto en español, de máximo 7 palabras "
         "(para el saludo y la despedida pon \"NOTICIERO\"); "
@@ -173,9 +237,11 @@ def dividir_guion(guion):
         "\"pais\": el país donde ocurre la noticia, en inglés, por ejemplo \"Colombia\", "
         "\"United States\", \"Spain\", \"Ukraine\" (para el saludo, la despedida y toda "
         "noticia nacional, \"Colombia\"); "
-        "\"busquedas\": 4 búsquedas en inglés, de 1 a 3 palabras cada una, para encontrar "
+        "\"titulares\": solo para el saludo, la lista de los titulares que se anuncian en ese "
+        "párrafo, en el mismo orden, de máximo 8 palabras cada uno (en las demás partes, []); "
+        "\"busquedas\": 6 búsquedas en inglés, de 1 a 3 palabras cada una, para encontrar "
         "videos y fotos de stock en Pixabay que muestren EL TEMA de esa noticia. "
-        "Las 2 primeras son solo del tema, SIN país, con cosas que se puedan fotografiar, "
+        "Las 4 primeras son solo del tema, SIN país, con cosas que se puedan fotografiar, "
         "por ejemplo: salud -> \"hospital doctors\", \"medicine pills\"; deportes -> "
         "\"soccer match\", \"soccer stadium\", \"cycling race\"; política -> "
         "\"government meeting\", \"parliament vote\", \"election ballot\"; economía -> "
@@ -200,9 +266,6 @@ def dividir_guion(guion):
         "Entre todas las partes debe quedar el guion completo.\n\n"
         "GUION:\n" + guion
     )
-    cuerpo = {"contents": [{"parts": [{"text": prompt}]}],
-              "generationConfig": {"responseMimeType": "application/json"}}
-
     def armar(lista):
         buenas = []
         for p in lista:
@@ -212,24 +275,22 @@ def dividir_guion(guion):
                                "texto": str(p["texto"]),
                                "pais": pais,
                                "seccion": str(p.get("seccion") or ""),
-                               "busquedas": [str(b) for b in p["busquedas"]][:4],
+                               "busquedas": [str(b) for b in p["busquedas"]][:6],
+                               "titulares": [str(b) for b in (p.get("titulares") or [])][:5],
                                "personajes": [str(b) for b in (p.get("personajes") or [])][:3],
                                "neutras": [str(b) for b in (p.get("neutras") or [])][:2]
                                or neutras_del_pais(pais)})
 
         return buenas
 
-    for intento in range(4):
+    datos = preguntar_gemini([{"text": prompt}], vueltas=3)
+    if datos:
         try:
-            r = requests.post(url_gemini(intento), params={"key": GEMINI}, json=cuerpo, timeout=180)
-            if r.status_code == 200:
-                buenas = armar(leer_json(r))
-                if buenas:
-                    return buenas
-            print("Gemini respondió", r.status_code, r.text[:300])
+            buenas = armar(datos.get("partes", []) if isinstance(datos, dict) else datos)
+            if buenas:
+                return buenas
         except Exception as error:
             print("Error dividiendo el guion:", error)
-        time.sleep(30)
     if GROQ:
         print("Gemini no respondió; divido el guion con Groq")
         datos = preguntar_groq(prompt + "\n\nDevuelve un objeto JSON así: {\"partes\": [ ...las partes... ]}")
@@ -385,6 +446,36 @@ def candidatos_wiki(termino):
     return lista
 
 
+def candidatos_openverse(termino):
+    # Openverse: buscador gratis y sin clave de fotos libres (Flickr, museos y otros)
+    clave = ("openverse", termino)
+    if clave in cache:
+        return cache[clave]
+    lista = []
+    try:
+        r = requests.get("https://api.openverse.org/v1/images/", headers=CABECERA, timeout=30,
+                         params={"q": termino, "license_type": "commercial,modification",
+                                 "category": "photograph", "page_size": 12, "mature": "false"})
+        if r.status_code == 200:
+            for h in r.json().get("results", []):
+                nombres = " ".join(str(t.get("name", "")) for t in h.get("tags") or [])
+                if not h.get("url") or (h.get("width") or 0) < 1000 or not permitido(nombres):
+                    continue
+                if (h.get("height") or 0) > (h.get("width") or 0):
+                    continue
+                lista.append({"tipo": "foto", "id": "openverse:" + str(h.get("id")), "enlace": h["url"],
+                              "mini": h.get("thumbnail") or h["url"], "pequeno": None,
+                              "credito": f"{h.get('title') or 'Sin título'} - {h.get('creator') or 'Autor desconocido'} - "
+                                         f"CC {str(h.get('license', '')).upper()} {h.get('license_version') or ''} - "
+                                         f"{h.get('foreign_landing_url', '')}"})
+        else:
+            print("Openverse respondió", r.status_code, r.text[:120])
+    except Exception as error:
+        print("Error buscando en Openverse:", type(error).__name__)
+    cache[clave] = lista
+    return lista
+
+
 def miniatura(c):
     try:
         if c.get("mini"):
@@ -403,11 +494,41 @@ def miniatura(c):
     return None
 
 
+def numeros_buenos(datos, validos):
+    # Convierte la respuesta {"buenas": [1, 4]} en la lista de imágenes, sin repetir
+    if isinstance(datos, dict):
+        datos = datos.get("buenas") or datos.get("partes") or []
+    elegidas = []
+    for n in datos if isinstance(datos, list) else []:
+        if str(n).isdigit() and 1 <= int(n) <= len(validos) and validos[int(n) - 1] not in elegidas:
+            elegidas.append(validos[int(n) - 1])
+    return elegidas
+
+
+def mosaico(imagenes):
+    # Junta todas las fotos numeradas en una sola imagen: una consulta a Groq en vez de seis
+    columnas = 5 if len(imagenes) > 16 else 4 if len(imagenes) > 9 else 3
+    filas = math.ceil(len(imagenes) / columnas)
+    w, h = 400, 300
+    hoja = Image.new("RGB", (columnas * w, filas * h), (0, 0, 0))
+    d = ImageDraw.Draw(hoja)
+    f = fuente(34)
+    for i, datos in enumerate(imagenes):
+        x, y = (i % columnas) * w, (i // columnas) * h
+        try:
+            foto = Image.open(io.BytesIO(datos)).convert("RGB")
+            foto.thumbnail((w - 6, h - 6))
+            hoja.paste(foto, (x + (w - foto.width) // 2, y + (h - foto.height) // 2))
+        except Exception:
+            pass
+        d.rectangle([x + 3, y + 3, x + 60, y + 47], fill=(225, 6, 44))
+        d.text((x + 9, y + 5), str(i + 1), font=f, fill=(255, 255, 255))
+    salida = io.BytesIO()
+    hoja.save(salida, "JPEG", quality=85)
+    return salida.getvalue()
+
+
 def revisar_con_gemini(parte, lista):
-    global sin_cupo
-    if sin_cupo and not GROQ:
-        print("Sin cupo de Gemini, uso las del tema sin revisar:", parte["titulo"])
-        return [c for c in lista if not c.get("persona")][:6]
     pais = parte["pais"]
     if es_colombia(pais):
         regla_pais = (
@@ -437,11 +558,12 @@ def revisar_con_gemini(parte, lista):
         "personas hablando a cámara o avatares. "
         "Devuelve solo un JSON así: {\"buenas\": [1, 4]}. Si ninguna sirve: {\"buenas\": []}."
     )}]
-    validos = []
+    validos, miniaturas = [], []
     for c in lista:
         datos = miniatura(c)
         if datos:
             validos.append(c)
+            miniaturas.append(datos)
             marca = f" (foto de archivo de: {c['persona']})" if c.get("persona") else ""
             tipo_imagen = "image/png" if datos[:4] == b"\x89PNG" else "image/jpeg"
             piezas.append({"text": f"Imagen {len(validos)}{marca}:"})
@@ -449,51 +571,21 @@ def revisar_con_gemini(parte, lista):
                                            "data": base64.b64encode(datos).decode()}})
     if not validos:
         return []
-    cuerpo = {"contents": [{"parts": piezas}],
-              "generationConfig": {"responseMimeType": "application/json"}}
-    global gemini_fallas
-    # Si Gemini ya falló en dos noticias seguidas, no se pierde tiempo esperándolo: va directo Groq
-    intentos_gemini = 0 if (GROQ and gemini_fallas >= 2) else (1 if GROQ else 3)
-    for intento in range(intentos_gemini):
-        try:
-            r = requests.post(url_gemini(intento), params={"key": GEMINI}, json=cuerpo, timeout=120)
-            if r.status_code == 200:
-                gemini_fallas = 0
-                numeros = leer_json(r).get("buenas", [])
-                elegidas = [validos[int(n) - 1] for n in numeros
-                            if str(n).isdigit() and 1 <= int(n) <= len(validos)]
-                print(f"Gemini aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
-                return elegidas
-            print("Gemini revisando respondió", r.status_code, r.text[:300])
-            if r.status_code == 429:
-                sin_cupo = True
-                break
-        except Exception as error:
-            print("Error revisando imágenes:", error)
-        if intento < intentos_gemini - 1:
-            time.sleep(60)
-    if intentos_gemini:
-        gemini_fallas += 1
+    datos = preguntar_gemini(piezas, espera_max=90)
+    if datos is not None:
+        elegidas = numeros_buenos(datos, validos)
+        print(f"Gemini aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
+        return elegidas
     if GROQ:
         print("Reviso las imágenes con Groq:", parte["titulo"])
-        instrucciones = piezas[0]["text"]
-        pares = [(piezas[k]["text"], piezas[k + 1]["inline_data"]) for k in range(1, len(piezas) - 1, 2)]
-        elegidas, ok = [], False
-        for inicio in range(0, len(pares), 3):
-            contenido = [{"type": "text", "text": instrucciones}]
-            for n, (etiqueta, imagen) in enumerate(pares[inicio:inicio + 3], 1):
-                contenido.append({"type": "text", "text": re.sub(r"^Imagen \d+", f"Imagen {n}", etiqueta)})
-                contenido.append({"type": "image_url", "image_url": {
-                    "url": f"data:{imagen['mime_type']};base64,{imagen['data']}"}})
-            datos = preguntar_groq(contenido, vista=True)
-            time.sleep(8)  # Groq aguanta poco por minuto: pausa entre grupos
-            if datos is None:
-                continue
-            ok = True
-            grupo = validos[inicio:inicio + 3]
-            elegidas += [grupo[int(n) - 1] for n in datos.get("buenas", [])
-                         if str(n).isdigit() and 1 <= int(n) <= len(grupo)]
-        if ok:
+        hoja = base64.b64encode(mosaico(miniaturas)).decode()
+        datos = preguntar_groq([
+            {"type": "text", "text": piezas[0]["text"] + (
+                f"\n\nLas {len(validos)} imágenes vienen juntas en una sola hoja; cada una tiene su "
+                "número en un cuadro rojo, arriba a la izquierda. Usa esos números.")},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + hoja}}], vista=True)
+        if datos is not None:
+            elegidas = numeros_buenos(datos, validos)
             print(f"Groq aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
             return elegidas
     print("No se pudieron revisar las imágenes, uso las del tema sin revisar")
@@ -512,41 +604,50 @@ def es_de_la_persona(c):
     return bool(palabras) and palabras[-1] in titulo
 
 
-def material_de_parte(parte):
-    print(f"--- {parte['titulo']} | búsquedas: {parte['busquedas']} | "
-          f"personajes: {parte['personajes']}")
+MAX_POR_NOTICIA = 24
+
+
+def buscar_fotos(terminos, vistos, por_fuente):
     lista = []
-    vistos = set()
-    for termino in parte["personajes"]:
-        agregados = 0
-        for c in candidatos_wiki(termino):
-            if (c["tipo"], c["id"]) in usados or c["id"] in vistos:
-                continue
-            lista.append(c)
-            vistos.add(c["id"])
-            agregados += 1
-            if agregados == 2:
-                break
-    cuantos = 0
-    for termino in parte["busquedas"]:
-        for tipo in ("video", "foto"):
+    for termino in terminos:
+        for tipo in ("video", "foto", "openverse"):
+            opciones = candidatos_openverse(termino) if tipo == "openverse" else candidatos(tipo, termino)
             agregados = 0
-            for c in candidatos(tipo, termino):
+            for c in opciones:
                 clave = (c["tipo"], c["id"])
-                if clave in usados or clave in vistos or cuantos >= 16:
+                if clave in usados or clave in vistos:
                     continue
                 lista.append(c)
                 vistos.add(clave)
                 agregados += 1
-                cuantos += 1
-                if agregados == 2:
+                if agregados == por_fuente:
                     break
-    # Fotos de personas con su apellido en el archivo: entran directo, sin gastar cupo de Gemini
-    seguras = [c for c in lista if c.get("persona") and es_de_la_persona(c)]
-    resto = [c for c in lista if c not in seguras and not c.get("persona")]
+    return lista[:MAX_POR_NOTICIA]
+
+
+def material_de_parte(parte, segundos=30):
+    print(f"--- {parte['titulo']} | búsquedas: {parte['busquedas']} | "
+          f"personajes: {parte['personajes']}")
+    seguras, vistos = [], set()
+    # Fotos de personas y lugares con su nombre en el archivo: entran directo, sin gastar cupo
+    for termino in parte["personajes"]:
+        agregados = 0
+        for c in candidatos_wiki(termino):
+            clave = (c["tipo"], c["id"])
+            if clave in usados or clave in vistos or not es_de_la_persona(c):
+                continue
+            seguras.append(c)
+            vistos.add(clave)
+            agregados += 1
+            if agregados == 3:
+                break
     print(f"Fotos de personas encontradas para '{parte['titulo']}':", [c["persona"] for c in seguras])
-    aprobados = seguras + revisar_con_gemini(parte, resto)
-    time.sleep(5)
+    aprobados = seguras + revisar_con_gemini(parte, buscar_fotos(parte["busquedas"][:4], vistos, 2))
+    # Si no alcanza para cambiar de imagen, se busca otra vez en lugar de repetir
+    if len(aprobados) < math.ceil(segundos / 9) and parte["busquedas"][4:]:
+        print("Pocas imágenes: busco más con", parte["busquedas"][4:])
+        aprobados += revisar_con_gemini(parte, buscar_fotos(parte["busquedas"][4:], vistos, 4))
+    time.sleep(3)
     return aprobados
 
 
@@ -588,12 +689,6 @@ def material_de_toma(numero, aprobados, parte, k):
                 if archivo:
                     print(f"Toma {numero}: {tipo} aprobado")
                     return tipo, archivo
-    if aprobados:
-        c = aprobados[k % len(aprobados)]
-        archivo = bajar(numero, c)
-        if archivo:
-            print(f"Toma {numero}: {c['tipo']} aprobado repetido")
-            return c["tipo"], archivo
     for termino in parte["neutras"] + neutras_del_pais(parte["pais"]):
         for tipo in orden:
             for c in candidatos(tipo, termino):
@@ -603,6 +698,12 @@ def material_de_toma(numero, aprobados, parte, k):
                         print(f"Toma {numero}: {tipo} del país de '{termino}'")
                         return tipo, archivo
                     break
+    if aprobados:
+        c = aprobados[k % len(aprobados)]
+        archivo = bajar(numero, c)
+        if archivo:
+            print(f"Toma {numero}: {c['tipo']} aprobado repetido")
+            return c["tipo"], archivo
     print(f"Toma {numero}: sin material, va fondo azul")
     return "color", None
 
@@ -701,7 +802,7 @@ def partir(d, texto, f, ancho_max, max_lineas):
     return lineas[:max_lineas]
 
 
-def rotulo(titulo, fecha, nombre):
+def rotulo(titulo, fecha, nombre, marca="NOTICIERO", logo=True):
     W, H = S(ANCHO), S(ALTO)
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     # Oscurecer suave la parte de abajo para que se lea sobre cualquier foto
@@ -715,13 +816,14 @@ def rotulo(titulo, fecha, nombre):
     d = ImageDraw.Draw(img)
 
     # Logo arriba a la derecha
-    fm = letra("titular", 34)
-    fs = letra("texto", 15)
-    ancho_marca = d.textlength("NOTICIERO", font=fm)
-    xm = W - S(72) - ancho_marca
-    d.rectangle([xm - S(20), S(58), xm - S(12), S(100)], fill=ROJO)
-    d.text((xm + S(2), S(60)), "NOTICIERO", font=fm, fill=(255, 255, 255, 240))
-    texto_espaciado(d, (xm + S(4), S(104)), "COLOMBIA", fs, (255, 255, 255, 190), 6)
+    if logo:
+        fm = letra("titular", 34)
+        fs = letra("texto", 15)
+        ancho_marca = d.textlength("NOTICIERO", font=fm)
+        xm = W - S(72) - ancho_marca
+        d.rectangle([xm - S(20), S(58), xm - S(12), S(100)], fill=ROJO)
+        d.text((xm + S(2), S(60)), "NOTICIERO", font=fm, fill=(255, 255, 255, 240))
+        texto_espaciado(d, (xm + S(4), S(104)), "COLOMBIA", fs, (255, 255, 255, 190), 6)
 
     # Titular
     x0, y0, alto_barra = S(96), H - S(262), S(112)
@@ -754,9 +856,9 @@ def rotulo(titulo, fecha, nombre):
     img.paste(bloque, (int(x0), int(y0)), mascara)
     d = ImageDraw.Draw(img)
     fb = letra("marca", 26)
-    wb = ancho_espaciado(d, "NOTICIERO", fb, 3)
+    wb = ancho_espaciado(d, marca, fb, 3)
     texto_espaciado(d, (x0 + (ancho_marca_bloque - wb) / 2, y0 + (alto_barra - S(26)) / 2 - S(4)),
-                    "NOTICIERO", fb, BLANCO, 3)
+                    marca, fb, BLANCO, 3)
 
     # Franja inferior con la fecha
     ff = letra("texto", 21)
@@ -1121,13 +1223,67 @@ def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_sua
     return salida
 
 
+def video_cabezote():
+    # cabezote.mp4 sirve todos los días. Si hay varios (cabezote1.mp4, cabezote2.mp4...) se turnan
+    varios = [f"cabezote{n}.mp4" for n in range(1, 32) if os.path.exists(f"cabezote{n}.mp4")]
+    if varios:
+        return varios[datetime.datetime.now(ZoneInfo("America/Bogota")).toordinal() % len(varios)]
+    return "cabezote.mp4" if os.path.exists("cabezote.mp4") else None
+
+
+def tiempos_titulares(texto, cuantos, segundos):
+    # En qué segundo se empieza a leer cada titular (son las últimas frases del saludo)
+    frases = [f for f in re.split(r"(?<=[.!?])\s+", texto.strip()) if f]
+    if len(frases) <= cuantos:
+        return [segundos * (0.3 + 0.7 * i / cuantos) for i in range(cuantos)]
+    total = sum(len(f) for f in frases)
+    primero = len(frases) - cuantos
+    return [segundos * sum(len(f) for f in frases[:primero + i]) / total for i in range(cuantos)]
+
+
+def hacer_cabezote(numero, base, parte, titulares, fecha, cuadros):
+    # La presentadora al fondo y los titulares del día cambiando abajo, al ritmo de la voz
+    salida = f"toma_{numero:03d}.mp4"
+    segundos = cuadros / FPS
+    inicios = [0.0] + tiempos_titulares(parte["texto"], len(titulares), segundos)
+    textos = ["Búho Noticias"] + titulares
+    # El video va y vuelve, para que al repetirse no se note el salto
+    ida_y_vuelta = subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-t", "15", "-i", base, "-filter_complex",
+         f"[0:v]fps={FPS},scale={ANCHO}:{ALTO}:force_original_aspect_ratio=increase:flags=lanczos,"
+         f"crop={ANCHO}:{ALTO},setsar=1,format=yuv420p,split[x][y];[y]reverse[z];[x][z]concat=n=2:v=1[v]",
+         "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "cabezote_base.mp4"])
+    if ida_y_vuelta.returncode == 0:
+        base = "cabezote_base.mp4"
+    entradas, filtro, previo = ["-stream_loop", "-1", "-i", base], "", "b"
+    filtro += (f"[0:v]fps={FPS},scale={ANCHO}:{ALTO}:force_original_aspect_ratio=increase,"
+               f"crop={ANCHO}:{ALTO},setsar=1[b];")
+    for i, texto in enumerate(textos):
+        capa = f"cabezote_{i}.png"
+        rotulo(texto, fecha, capa, marca="TITULARES" if i else "NACIONAL", logo=False)
+        entradas += ["-i", capa]
+        fin = inicios[i + 1] if i + 1 < len(inicios) else segundos + 1
+        filtro += (f"[{previo}][{i + 1}:v]overlay=0:0:enable='gte(t,{inicios[i]:.2f})*lt(t,{fin:.2f})'[c{i}];")
+        previo = f"c{i}"
+    filtro += f"[{previo}]format=yuv420p,fade=t=out:s={max(0, cuadros - 10)}:n=10[v]"
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + entradas +
+                       ["-filter_complex", filtro, "-map", "[v]", "-an", "-frames:v", str(cuadros),
+                        "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", salida],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print("Falló el cabezote, sigo con imágenes normales:", r.stderr[-300:])
+        return None
+    print("Cabezote listo con los titulares:", titulares)
+    return salida
+
+
 def guardar_creditos():
     if not creditos:
         return
     with open("guion.txt", "a", encoding="utf-8") as archivo:
         archivo.write("\n\n----------------------------------------\n")
         archivo.write("CRÉDITOS DE IMÁGENES (copiar en la descripción de YouTube)\n")
-        archivo.write("Fotos de Wikimedia Commons:\n")
+        archivo.write("Fotos de Wikimedia Commons y Openverse:\n")
         for credito in creditos:
             archivo.write("- " + credito + "\n")
         archivo.write("Videos y fotos de stock: Pixabay\n")
@@ -1164,6 +1320,10 @@ def poner_intro(ruta_intro, comando="ffmpeg", ruta_cierre=None):
 def principal():
     with open("guion.txt", encoding="utf-8") as archivo:
         guion = archivo.read()
+    # En "solo_video" el guion trae al final los créditos del video anterior: se quitan
+    guion = guion.split("\n----------------------------------------")[0].strip() + "\n"
+    with open("guion.txt", "w", encoding="utf-8") as archivo:
+        archivo.write(guion)
     total_voz = duracion("noticiero.mp3")
     fecha = fecha_hoy()
     partes = dividir_guion(guion)
@@ -1197,10 +1357,20 @@ def principal():
             tomas.append(hacer_cortinilla(numero, imagen, cuadros, seccion))
             audios.append("transicion.wav")
             numero += 1
+        if indice == 0 and ultima > 0 and video_cabezote():
+            titulares = parte.get("titulares") or [p["titulo"] for p in partes[1:4]]
+            cuadros = max(1, round(voces[0][1] * FPS))
+            toma = hacer_cabezote(numero, video_cabezote(), parte, titulares, fecha, cuadros)
+            if toma:
+                tomas.append(toma)
+                audios.append(voces[0][0])
+                tiempo += voces[0][1]
+                numero += 1
+                continue
         capa = f"rotulo_{indice:02d}.png"
         rotulo(parte["titulo"], fecha, capa)
-        aprobados = material_de_parte(parte)
         nombre_voz, largo = voces[indice]
+        aprobados = material_de_parte(parte, largo)
         audios.append(nombre_voz)
         cantidad = max(1, round(largo / SEGUNDOS_POR_TOMA))
         # Si hay poco material, menos tomas y más largas (máximo 14 s cada una) en vez de repetir
@@ -1227,6 +1397,7 @@ def principal():
                     "-c:a", "aac", "-b:a", "160k", "-shortest", "noticiero.mp4"], check=True)
     poner_intro("intro.mp4", ruta_cierre="cierre.mp4")
     guardar_creditos()
+    print(f"Tiempo total: {(time.time() - INICIO) / 60:.0f} minutos")
     print("Video listo con", len(tomas), "tomas y", len(partes) - 1, "transiciones")
 
 
