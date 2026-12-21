@@ -5,6 +5,7 @@ import json
 import time
 import math
 import base64
+import hashlib
 import io
 import datetime
 import subprocess
@@ -239,6 +240,8 @@ def dividir_guion(guion):
         "noticia nacional, \"Colombia\"); "
         "\"titulares\": solo para el saludo, la lista de los titulares que se anuncian en ese "
         "párrafo, en el mismo orden, de máximo 8 palabras cada uno (en las demás partes, []); "
+        "\"descripcion\": una frase corta en inglés que describa la foto ideal de esa noticia, con cosas "
+        "que se ven, por ejemplo \"soldiers patrolling a street\" o \"flooded houses after heavy rain\"; "
         "\"busquedas\": 6 búsquedas en inglés, de 1 a 3 palabras cada una, para encontrar "
         "videos y fotos de stock en Pixabay que muestren EL TEMA de esa noticia. "
         "Las 4 primeras son solo del tema, SIN país, con cosas que se puedan fotografiar, "
@@ -276,6 +279,7 @@ def dividir_guion(guion):
                                "pais": pais,
                                "seccion": str(p.get("seccion") or ""),
                                "busquedas": [str(b) for b in p["busquedas"]][:6],
+                               "descripcion": str(p.get("descripcion") or ""),
                                "titulares": [str(b) for b in (p.get("titulares") or [])][:5],
                                "personajes": [str(b) for b in (p.get("personajes") or [])][:3],
                                "neutras": [str(b) for b in (p.get("neutras") or [])][:2]
@@ -494,6 +498,102 @@ def miniatura(c):
     return None
 
 
+# ---------- CLIP: revisor de fotos gratis, sin claves y sin cupo (corre en el mismo GitHub) ----------
+PESOS_CLIP = ("https://github.com/mlfoundations/open_clip/releases/download/v0.2-weights/"
+              "vit_b_32-quickgelu-laion400m_e32-46683a32.pt")
+HUELLA_CLIP = "46683a32721d5c68911153698992361285d20ca690bb4f317c11e45c03d798fa"
+SIRVEN_MINIMO = 0.23        # parecido mínimo entre la foto y el tema de la noticia
+# Lo que nunca debe salir: si una foto se parece más a esto que a la noticia, se descarta
+DESCARTAR = ["a tv news anchor sitting at a desk in a studio", "a journalist holding a microphone",
+             "a person talking to the camera", "a company logo", "a page full of text", "a poster with big letters",
+             "a cartoon drawing", "a map", "an abstract background", "a blurry photo of nothing",
+             "a mountain landscape", "a flower", "a cat or a dog", "a plate of food", "a priest", "a wedding",
+             "a woman posing for a portrait", "a beach at sunset", "a sports ball on the grass",
+             "an office desk with a laptop"]
+_clip = None
+
+
+def cargar_clip():
+    # Devuelve (torch, modelo, preparar, tokens) o False si no se pudo instalar
+    global _clip
+    if _clip is not None:
+        return _clip
+    try:
+        try:
+            import torch
+            import open_clip
+        except ImportError:
+            print("Instalando CLIP, el revisor de fotos...")
+            pip = [sys.executable, "-m", "pip", "install", "-q"]
+            if subprocess.run(pip + ["torch", "torchvision", "--index-url",
+                                     "https://download.pytorch.org/whl/cpu"]).returncode != 0:
+                subprocess.run(pip + ["torch", "torchvision"], check=True)
+            subprocess.run(pip + ["open_clip_torch"], check=True)
+            import importlib
+            importlib.invalidate_caches()
+            import torch
+            import open_clip
+        if not os.path.exists("clip.pt"):
+            with requests.get(PESOS_CLIP, stream=True, timeout=120) as r:
+                r.raise_for_status()
+                with open("clip_parcial.pt", "wb") as archivo:
+                    for trozo in r.iter_content(1 << 20):
+                        archivo.write(trozo)
+            os.replace("clip_parcial.pt", "clip.pt")
+        # Se comprueba que el archivo sea exactamente el original antes de abrirlo
+        with open("clip.pt", "rb") as archivo:
+            if hashlib.file_digest(archivo, "sha256").hexdigest() != HUELLA_CLIP:
+                raise ValueError("el archivo de CLIP llegó dañado")
+        modelo, _, preparar = open_clip.create_model_and_transforms("ViT-B-32-quickgelu", pretrained=None)
+        pesos = torch.load("clip.pt", map_location="cpu", weights_only=False)
+        pesos = pesos.get("state_dict", pesos)
+        modelo.load_state_dict({k.removeprefix("module."): v for k, v in pesos.items()})
+        modelo.eval()
+        _clip = (torch, modelo, preparar, open_clip.get_tokenizer("ViT-B-32-quickgelu"))
+        print("CLIP listo para revisar fotos")
+    except Exception as error:
+        print("CLIP no se pudo usar, sigo sin él:", type(error).__name__, str(error)[:200])
+        _clip = False
+    return _clip
+
+
+def filtrar_con_clip(parte, validos, miniaturas, maximo=9):
+    # Compara cada foto con el tema de la noticia y deja las mejores, de mejor a peor.
+    # Devuelve los números de las que sirven, o None si CLIP no está
+    clip = cargar_clip()
+    if not clip:
+        return None
+    torch, modelo, preparar, tokens = clip
+    try:
+        temas = [b for b in [parte.get("descripcion")] + parte["busquedas"] if b]
+        evitar = [e for e in DESCARTAR if not any(p in " ".join(temas).lower()
+                  for p in e.replace("a ", " ").split() if len(p) > 4)]
+        with torch.no_grad():
+            t = modelo.encode_text(tokens([f"a photo of {x}" for x in temas + evitar]))
+            t = t / t.norm(dim=-1, keepdim=True)
+            fotos, cuales = [], []
+            for i, datos in enumerate(miniaturas):
+                try:
+                    fotos.append(preparar(Image.open(io.BytesIO(datos)).convert("RGB")))
+                    cuales.append(i)
+                except Exception:
+                    pass
+            if not fotos:
+                return []
+            f = modelo.encode_image(torch.stack(fotos))
+            f = f / f.norm(dim=-1, keepdim=True)
+            parecido = f @ t.T
+            bueno = parecido[:, :len(temas)].max(dim=1).values
+            malo = parecido[:, len(temas):].max(dim=1).values
+        notas = [(float(b), i) for b, m, i in zip(bueno, malo, cuales) if b >= SIRVEN_MINIMO and b > m]
+        notas.sort(reverse=True)
+        print(f"CLIP dejó {len(notas)} de {len(validos)} para: {parte['titulo']}")
+        return [i for _, i in notas[:maximo]]
+    except Exception as error:
+        print("Error con CLIP:", type(error).__name__, str(error)[:200])
+        return None
+
+
 def numeros_buenos(datos, validos):
     # Convierte la respuesta {"buenas": [1, 4]} en la lista de imágenes, sin repetir
     if isinstance(datos, dict):
@@ -528,7 +628,9 @@ def mosaico(imagenes):
     return salida.getvalue()
 
 
-def revisar_con_gemini(parte, lista):
+def revisar_fotos(parte, lista):
+    # 1. CLIP descarta las que no son del tema.  2. Groq da el visto bueno final.
+    # Gemini no se usa aquí: su cupo se guarda para el guion y la voz
     pais = parte["pais"]
     if es_colombia(pais):
         regla_pais = (
@@ -542,7 +644,7 @@ def revisar_con_gemini(parte, lista):
             "Esta noticia ocurre en " + pais + ". Solo sirven imágenes que se vean de ese país "
             "o que encajen sin duda con él. Descarta las que se vean claramente de otro país "
             "(otra arquitectura, otras banderas, monumentos de otro país). ")
-    piezas = [{"text": (
+    instrucciones = (
         "Eres editor de un noticiero colombiano. Esta es la noticia que se está leyendo:\n\n"
         + parte["texto"] + "\n\n" + regla_pais +
         "Abajo hay imágenes numeradas. Elige las que un televidente vería relacionadas con "
@@ -557,30 +659,27 @@ def revisar_con_gemini(parte, lista):
         "estudios de televisión, personas sentadas en un escritorio mirando a cámara, "
         "personas hablando a cámara o avatares. "
         "Devuelve solo un JSON así: {\"buenas\": [1, 4]}. Si ninguna sirve: {\"buenas\": []}."
-    )}]
+    )
     validos, miniaturas = [], []
     for c in lista:
         datos = miniatura(c)
         if datos:
             validos.append(c)
             miniaturas.append(datos)
-            marca = f" (foto de archivo de: {c['persona']})" if c.get("persona") else ""
-            tipo_imagen = "image/png" if datos[:4] == b"\x89PNG" else "image/jpeg"
-            piezas.append({"text": f"Imagen {len(validos)}{marca}:"})
-            piezas.append({"inline_data": {"mime_type": tipo_imagen,
-                                           "data": base64.b64encode(datos).decode()}})
     if not validos:
         return []
-    datos = preguntar_gemini(piezas, espera_max=90)
-    if datos is not None:
-        elegidas = numeros_buenos(datos, validos)
-        print(f"Gemini aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
-        return elegidas
+    mejores = filtrar_con_clip(parte, validos, miniaturas)
+    if mejores is not None:
+        validos = [validos[i] for i in mejores]
+        miniaturas = [miniaturas[i] for i in mejores]
+        if not validos:
+            return []
+    else:
+        validos, miniaturas = validos[:16], miniaturas[:16]
     if GROQ:
-        print("Reviso las imágenes con Groq:", parte["titulo"])
         hoja = base64.b64encode(mosaico(miniaturas)).decode()
         datos = preguntar_groq([
-            {"type": "text", "text": piezas[0]["text"] + (
+            {"type": "text", "text": instrucciones + (
                 f"\n\nLas {len(validos)} imágenes vienen juntas en una sola hoja; cada una tiene su "
                 "número en un cuadro rojo, arriba a la izquierda. Usa esos números.")},
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + hoja}}], vista=True)
@@ -588,8 +687,11 @@ def revisar_con_gemini(parte, lista):
             elegidas = numeros_buenos(datos, validos)
             print(f"Groq aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
             return elegidas
-    print("No se pudieron revisar las imágenes, uso las del tema sin revisar")
-    return [c for c in validos if not c.get("persona")][:6]
+    if mejores is not None:
+        print("Groq no pudo; uso las que aprobó CLIP:", parte["titulo"])
+        return validos[:7]
+    print("OJO: fotos SIN REVISAR en:", parte["titulo"])
+    return validos[:6]
 
 
 def sin_tildes(texto):
@@ -604,7 +706,7 @@ def es_de_la_persona(c):
     return bool(palabras) and palabras[-1] in titulo
 
 
-MAX_POR_NOTICIA = 24
+MAX_POR_NOTICIA = 48
 
 
 def buscar_fotos(terminos, vistos, por_fuente):
@@ -642,11 +744,11 @@ def material_de_parte(parte, segundos=30):
             if agregados == 3:
                 break
     print(f"Fotos de personas encontradas para '{parte['titulo']}':", [c["persona"] for c in seguras])
-    aprobados = seguras + revisar_con_gemini(parte, buscar_fotos(parte["busquedas"][:4], vistos, 2))
+    aprobados = seguras + revisar_fotos(parte, buscar_fotos(parte["busquedas"][:4], vistos, 4))
     # Si no alcanza para cambiar de imagen, se busca otra vez en lugar de repetir
     if len(aprobados) < math.ceil(segundos / 9) and parte["busquedas"][4:]:
         print("Pocas imágenes: busco más con", parte["busquedas"][4:])
-        aprobados += revisar_con_gemini(parte, buscar_fotos(parte["busquedas"][4:], vistos, 4))
+        aprobados += revisar_fotos(parte, buscar_fotos(parte["busquedas"][4:], vistos, 4))
     time.sleep(3)
     return aprobados
 
