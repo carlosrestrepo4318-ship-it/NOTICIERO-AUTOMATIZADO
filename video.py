@@ -9,6 +9,7 @@ import hashlib
 import io
 import datetime
 import subprocess
+import unicodedata
 from zoneinfo import ZoneInfo
 import requests
 from PIL import Image, ImageDraw, ImageFont
@@ -260,6 +261,8 @@ def dividir_guion(guion):
         "\"Universidad Nacional de Colombia\", \"Estadio El Campín\", \"Congreso de Colombia\". "
         "Usa solo nombres que aparezcan escritos en el texto; nunca adivines quién es una "
         "persona si el texto no dice su nombre. Si no hay, deja la lista vacía. "
+        "\"oficio\": 2 palabras en español que distingan a esas personas de otras con el mismo "
+        "nombre, por ejemplo \"entrenador fútbol\", \"presidente Colombia\"; "
         "\"neutras\": 2 búsquedas en inglés de tomas generales del mismo país de la noticia "
         "que no cuenten nada equivocado, por ejemplo \"bogota skyline\", "
         "\"colombia landscape\", \"medellin city\". "
@@ -279,6 +282,7 @@ def dividir_guion(guion):
                                "pais": pais,
                                "seccion": str(p.get("seccion") or ""),
                                "busquedas": [str(b) for b in p["busquedas"]][:6],
+                               "busquedas_es": str(p.get("oficio") or ""),
                                "descripcion": str(p.get("descripcion") or ""),
                                "titulares": [str(b) for b in (p.get("titulares") or [])][:5],
                                "personajes": [str(b) for b in (p.get("personajes") or [])][:3],
@@ -306,7 +310,7 @@ def dividir_guion(guion):
                 return buenas
     print("Uso búsquedas generales porque Gemini no respondió")
     return [{"titulo": "NOTICIERO", "texto": guion, "pais": "Colombia",
-             "busquedas": ["bogota city", "colombia landscape", "medellin city", "cali colombia"],
+             "busquedas": ["bogota city", "colombia landscape", "medellin city", "cali colombia"], "busquedas_es": "",
              "personajes": [], "neutras": NEUTRAS_COLOMBIA}]
 
 
@@ -420,7 +424,7 @@ def candidatos_wiki(termino):
     try:
         r = requests.get(WIKI, headers=CABECERA, timeout=30, params={
             "action": "query", "format": "json", "generator": "search",
-            "gsrsearch": f"filetype:bitmap {termino}", "gsrnamespace": 6, "gsrlimit": 8,
+            "gsrsearch": f"filetype:bitmap {termino}", "gsrnamespace": 6, "gsrlimit": 25,
             "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920})
         if r.status_code == 200:
             paginas = r.json().get("query", {}).get("pages", {})
@@ -428,7 +432,7 @@ def candidatos_wiki(termino):
                 info = (p.get("imageinfo") or [{}])[0]
                 if info.get("mime") not in ("image/jpeg", "image/png"):
                     continue
-                if info.get("width", 0) < 800:
+                if info.get("width", 0) < 500:
                     continue
                 grande = info.get("thumburl") or info.get("url")
                 if not grande:
@@ -450,13 +454,20 @@ def candidatos_wiki(termino):
     return lista
 
 
+openverse_bloqueos = 0
+
+
 def candidatos_openverse(termino):
+    global openverse_bloqueos
     # Openverse: buscador gratis y sin clave de fotos libres (Flickr, museos y otros)
     clave = ("openverse", termino)
     if clave in cache:
         return cache[clave]
     lista = []
+    if openverse_bloqueos >= 2:
+        return lista  # hoy no está dejando buscar: no se insiste
     try:
+        time.sleep(3)  # sin clave deja hacer pocas búsquedas por minuto
         r = requests.get("https://api.openverse.org/v1/images/", headers=CABECERA, timeout=30,
                          params={"q": termino, "license_type": "commercial,modification",
                                  "category": "photograph", "page_size": 12, "mature": "false"})
@@ -474,10 +485,62 @@ def candidatos_openverse(termino):
                                          f"{h.get('foreign_landing_url', '')}"})
         else:
             print("Openverse respondió", r.status_code, r.text[:120])
+            if r.status_code == 429:
+                openverse_bloqueos += 1
     except Exception as error:
         print("Error buscando en Openverse:", type(error).__name__)
     cache[clave] = lista
     return lista
+
+
+def foto_de_wikipedia(nombre, tema=""):
+    # La foto principal del artículo de Wikipedia de esa persona o lugar: es la más segura
+    clave = ("wikipedia", nombre)
+    if clave in cache:
+        return cache[clave]
+    lista = []
+    comun = {"action": "query", "format": "json", "redirects": 1, "prop": "pageimages|pageprops",
+             "piprop": "original|name", "ppprop": "disambiguation"}
+    try:
+        for extra in ({"titles": nombre},
+                      {"generator": "search", "gsrsearch": f'intitle:"{nombre}" {tema}', "gsrlimit": 10}):
+            r = requests.get("https://es.wikipedia.org/w/api.php", headers=CABECERA, timeout=30,
+                             params={**comun, **extra})
+            if r.status_code != 200:
+                print("Wikipedia respondió", r.status_code)
+                break
+            paginas = r.json().get("query", {}).get("pages", {})
+            if "generator" in extra:
+                # El artículo tiene que llamarse como la persona. Si hay varias con el mismo
+                # nombre, mejor ninguna foto que la de otra persona
+                paginas = {k: p for k, p in paginas.items()
+                           if sin_tildes(p.get("title", "")).startswith(sin_tildes(nombre))
+                           and "disambiguation" not in p.get("pageprops", {})}
+                if len(paginas) != 1:
+                    break
+            for p in sorted(paginas.values(), key=lambda x: x.get("index", 0)):
+                foto = p.get("original") or {}
+                if "disambiguation" in p.get("pageprops", {}) or not foto.get("source"):
+                    continue
+                archivo = p.get("pageimage", "")
+                if foto.get("width", 0) < 400 or not foto["source"].lower().endswith((".jpg", ".jpeg", ".png")):
+                    continue
+                lista.append({"tipo": "foto", "id": "wiki:" + archivo.replace("_", " "), "enlace": foto["source"],
+                              "mini": None, "pequeno": None, "persona": nombre,
+                              "credito": f"{archivo.replace('_', ' ')} - autor y licencia en "
+                                         f"https://commons.wikimedia.org/wiki/File:{archivo}"})
+                break
+            if lista:
+                break
+    except Exception as error:
+        print("Error buscando en Wikipedia", nombre, type(error).__name__)
+    cache[clave] = lista
+    return lista
+
+
+def candidatos_wiki_tema(termino):
+    # Wikimedia también sirve para temas y lugares, no solo para personas
+    return [{k: v for k, v in c.items() if k != "persona"} for c in candidatos_wiki(termino)]
 
 
 def miniatura(c):
@@ -695,6 +758,7 @@ def revisar_fotos(parte, lista):
 
 
 def sin_tildes(texto):
+    texto = unicodedata.normalize("NFC", texto)
     return (texto.lower().replace("á", "a").replace("é", "e").replace("í", "i")
             .replace("ó", "o").replace("ú", "u").replace("ñ", "n"))
 
@@ -706,14 +770,15 @@ def es_de_la_persona(c):
     return bool(palabras) and palabras[-1] in titulo
 
 
-MAX_POR_NOTICIA = 48
+MAX_POR_NOTICIA = 64
 
 
 def buscar_fotos(terminos, vistos, por_fuente):
     lista = []
     for termino in terminos:
-        for tipo in ("video", "foto", "openverse"):
-            opciones = candidatos_openverse(termino) if tipo == "openverse" else candidatos(tipo, termino)
+        for tipo in ("video", "foto", "wiki", "openverse"):
+            opciones = (candidatos_openverse(termino) if tipo == "openverse" else
+                        candidatos_wiki_tema(termino) if tipo == "wiki" else candidatos(tipo, termino))
             agregados = 0
             for c in opciones:
                 clave = (c["tipo"], c["id"])
@@ -734,9 +799,10 @@ def material_de_parte(parte, segundos=30):
     # Fotos de personas y lugares con su nombre en el archivo: entran directo, sin gastar cupo
     for termino in parte["personajes"]:
         agregados = 0
-        for c in candidatos_wiki(termino):
+        principal = foto_de_wikipedia(termino, parte["busquedas_es"] or parte["titulo"])
+        for c in principal + [x for x in candidatos_wiki(termino) if es_de_la_persona(x)]:
             clave = (c["tipo"], c["id"])
-            if clave in usados or clave in vistos or not es_de_la_persona(c):
+            if clave in usados or clave in vistos:
                 continue
             seguras.append(c)
             vistos.add(clave)

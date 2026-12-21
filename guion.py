@@ -158,7 +158,7 @@ y luego 3 titulares, cada uno en una sola frase de máximo 12 palabras terminada
 Esos 3 titulares son de noticias que se cuentan después. El párrafo termina con el tercer
 titular, sin agregar nada más. No uses ningún otro saludo ni digas otra parte del día distinta.
 
-NOTICIAS: pocas y bien contadas. Escoge solo las más importantes para el país:
+NOTICIAS: son 5 en total, ni una menos ni una más, y bien contadas. Escoge solo las más importantes para el país:
 3 nacionales, 1 internacional y 1 de deportes, en ese orden. Solo si un tema de salud,
 tecnología o farándula es de verdad más importante, cámbialo por una de las nacionales. Una noticia que sale en varios medios suele ser más importante.
 Cada noticia va en su propio párrafo, de 5 a 6 frases cortas (unas 85 palabras), y cuenta:
@@ -205,6 +205,7 @@ guion = None
 incompleto = ""
 modelos = [modelo, "gemini-flash-lite-latest", modelo, "gemini-pro-latest", "gemini-flash-lite-latest", modelo]
 sin_cupo = set()
+cortos, completo = 0, ""      # guiones completos pero con menos de 5 noticias
 for intento, este_modelo in enumerate(modelos, 1):
     if este_modelo in sin_cupo:
         continue
@@ -220,9 +221,18 @@ for intento, este_modelo in enumerate(modelos, 1):
         )
         if respuesta.status_code == 200:
             texto = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            parrafos = len([p for p in texto.split("\n") if p.strip()])
             if "Hasta mañana" in texto[-200:]:
-                guion = texto
-                break
+                # Saludo + 5 noticias + despedida = 7 párrafos
+                if parrafos >= 7 or cortos >= 2:
+                    guion = texto
+                    break
+                cortos += 1
+                print(f"Intento {intento}: llegaron {parrafos - 2} noticias y son 5, pruebo otra vez")
+                if len(texto) > len(completo):
+                    completo = texto
+                time.sleep(10)
+                continue
             print(f"Intento {intento}: el guion llegó incompleto (sin despedida), pruebo otra vez")
             if len(texto) > len(incompleto):
                 incompleto = texto
@@ -236,6 +246,8 @@ for intento, este_modelo in enumerate(modelos, 1):
     if intento < len(modelos):
         print("Espero 45 segundos y pruebo de nuevo...")
         time.sleep(45)
+if guion is None and completo:
+    guion = completo
 GROQ = os.environ.get("GROQ_API_KEY", "").strip()
 if guion is None and GROQ:
     # Respaldo: si Gemini no pudo, escribe el guion Groq (gratis)
