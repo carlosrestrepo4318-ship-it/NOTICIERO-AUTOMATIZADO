@@ -1,11 +1,15 @@
 import os
+import re
 import time
 import wave
 import base64
 import subprocess
 import requests
 
-MODELO = "gemini-3.8-flash-tts"
+# Cada modelo de voz de Gemini tiene su propio cupo gratis (unos 10 pedidos al día).
+# Si uno se agota, se sigue con el siguiente; la voz siempre es la misma
+MODELOS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview"]
+LETRAS_POR_PEDIDO = 3000     # pedazos grandes: menos pedidos por noticiero
 VOZ = "Kore"
 ESTILO = "presentadora de noticiero, clara, cálida y profesional"
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
@@ -19,44 +23,72 @@ for parrafo in texto.split("\n"):
     parrafo = parrafo.strip()
     if not parrafo:
         continue
-    if actual and len(actual) + len(parrafo) > 1500:
+    if actual and len(actual) + len(parrafo) > LETRAS_POR_PEDIDO:
         partes.append(actual)
         actual = ""
     actual += parrafo + "\n"
 if actual:
     partes.append(actual)
 
-def pedir_audio(parte):
-    cuerpo = {
-        "model": MODELO,
-        "input": [{
-            "type": "user_input",
-            "content": [{
-                "type": "text",
-                "text": parte,
-                "annotations": [{"type": "speech_metadata", "style": ESTILO}],
-            }],
-        }],
-        "response_format": {"type": "audio", "mime_type": "audio/l16", "sample_rate": 24000},
-        "generation_config": {"speech_config": [{"voice": VOZ}]},
-    }
-    for intento in range(4):
-        r = requests.post(URL, headers={"x-goog-api-key": CLAVE}, json=cuerpo, timeout=300)
-        if r.status_code == 200:
-            for paso in r.json().get("steps", []):
-                for c in paso.get("content", []) or []:
-                    if c.get("type") == "audio":
-                        return base64.b64decode(c["data"])
-            print("No llego audio:", r.text[:500])
-        else:
-            print("Error de Gemini:", r.status_code, r.text[:500])
-        time.sleep(40)
-    raise SystemExit("No se pudo crear la voz")
+agotados = set()
 
+
+def pedir_audio(parte):
+    for vuelta in range(3):
+        for modelo in MODELOS:
+            if modelo in agotados:
+                continue
+            for con_estilo in (True, False):
+                contenido = {"type": "text", "text": parte}
+                if con_estilo:
+                    contenido["annotations"] = [{"type": "speech_metadata", "style": ESTILO}]
+                cuerpo = {
+                    "model": modelo,
+                    "input": [{"type": "user_input", "content": [contenido]}],
+                    "response_format": {"type": "audio", "mime_type": "audio/l16", "sample_rate": 24000},
+                    "generation_config": {"speech_config": [{"voice": VOZ}]},
+                }
+                try:
+                    r = requests.post(URL, headers={"x-goog-api-key": CLAVE}, json=cuerpo, timeout=400)
+                except requests.RequestException as error:
+                    print(f"{modelo} no respondió:", type(error).__name__)
+                    break
+                if r.status_code == 200:
+                    for paso in r.json().get("steps", []):
+                        for c in paso.get("content", []) or []:
+                            if c.get("type") == "audio":
+                                sonido = base64.b64decode(c["data"])
+                                segundos = len(sonido) / 48000
+                                # Una voz normal lee unas 15 letras por segundo: si dura muy poco, llegó cortada
+                                if segundos < len(parte) / 28:
+                                    print(f"{modelo}: el audio llegó cortado ({segundos:.0f} s)")
+                                    break
+                                print(f"Voz lista con {modelo}: {len(parte)} letras, {segundos:.0f} segundos")
+                                return sonido
+                    print(f"{modelo}: no llegó audio completo")
+                    break
+                print(f"{modelo} respondió", r.status_code, r.text[:300])
+                if r.status_code == 400 and con_estilo:
+                    continue  # puede que ese modelo no acepte el estilo: se prueba sin él
+                if r.status_code in (400, 401, 403, 404):
+                    agotados.add(modelo)
+                elif r.status_code == 429 and ("per day" in r.text or re.search(r"retry in \d+h", r.text)):
+                    print(f"{modelo} ya no tiene cupo hoy")
+                    agotados.add(modelo)
+                break
+        if len(agotados) == len(MODELOS):
+            break
+        print("Espero 40 segundos y pruebo otra vez")
+        time.sleep(40)
+    raise SystemExit("No se pudo crear la voz: se acabó el cupo de hoy en Gemini. Se renueva en la madrugada.")
+
+
+print(f"El guion tiene {len(texto)} letras; hago {len(partes)} pedidos de voz")
 audio = b""
 for i, parte in enumerate(partes):
     if i > 0:
-        time.sleep(35)
+        time.sleep(20)
+        audio += b"\0" * 24000  # medio segundo de silencio entre pedazos
     audio += pedir_audio(parte)
 
 with wave.open("noticiero.wav", "wb") as w:
