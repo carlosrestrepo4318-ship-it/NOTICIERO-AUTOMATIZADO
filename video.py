@@ -121,7 +121,7 @@ def preguntar_groq(contenido, vista=False):
         modelo = orden[0]
         # Groq cuenta también lo que uno reserva para la respuesta: se pide solo lo necesario
         cuerpo = {"model": modelo, "messages": [{"role": "user", "content": contenido}],
-                  "temperature": 0.2, "max_tokens": 1500 if vista else 4500}
+                  "temperature": 0.2, "max_tokens": 900 if vista else 4500}
         if sin_pensar and "qwen" in modelo:
             cuerpo["reasoning_effort"] = "none"
         elif "gpt-oss" in modelo:
@@ -418,13 +418,29 @@ def candidatos(tipo, termino):
     return lista
 
 
+ultima_wiki = 0.0
+
+
+def pedir_wiki(direccion, parametros):
+    # Wikimedia y Wikipedia frenan si se les pregunta muy seguido: una pregunta cada 2 segundos
+    global ultima_wiki
+    for intento in range(3):
+        time.sleep(max(0, ultima_wiki + 2 - time.time()))
+        r = requests.get(direccion, headers=CABECERA, timeout=30, params=parametros)
+        ultima_wiki = time.time()
+        if r.status_code != 429:
+            break
+        time.sleep(10 * (intento + 1))
+    return r
+
+
 def candidatos_wiki(termino):
     clave = ("wiki", termino)
     if clave in cache:
         return cache[clave]
     lista = []
     try:
-        r = requests.get(WIKI, headers=CABECERA, timeout=30, params={
+        r = pedir_wiki(WIKI, {
             "action": "query", "format": "json", "generator": "search",
             "gsrsearch": f"filetype:bitmap {termino}", "gsrnamespace": 6, "gsrlimit": 25,
             "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920})
@@ -506,8 +522,7 @@ def foto_de_wikipedia(nombre, tema=""):
     try:
         for extra in ({"titles": nombre},
                       {"generator": "search", "gsrsearch": f'intitle:"{nombre}" {tema}', "gsrlimit": 10}):
-            r = requests.get("https://es.wikipedia.org/w/api.php", headers=CABECERA, timeout=30,
-                             params={**comun, **extra})
+            r = pedir_wiki("https://es.wikipedia.org/w/api.php", {**comun, **extra})
             if r.status_code != 200:
                 print("Wikipedia respondió", r.status_code)
                 break
@@ -797,7 +812,7 @@ def buscar_fotos(terminos, vistos, por_fuente):
 def material_de_parte(parte, segundos=30):
     print(f"--- {parte['titulo']} | búsquedas: {parte['busquedas']} | "
           f"personajes: {parte['personajes']}")
-    seguras, vistos = [], set()
+    seguras, dudosas, vistos = [], [], set()
     # Fotos de personas y lugares con su nombre en el archivo: entran directo, sin gastar cupo
     for termino in parte["personajes"]:
         agregados = 0
@@ -806,13 +821,14 @@ def material_de_parte(parte, segundos=30):
             clave = (c["tipo"], c["id"])
             if clave in usados or clave in vistos:
                 continue
-            seguras.append(c)
+            # Con una sola palabra (Pitbull) puede salir otra cosa (un perro): esas se revisan
+            (seguras if len(termino.split()) > 1 else dudosas).append(c)
             vistos.add(clave)
             agregados += 1
             if agregados == 3:
                 break
     print(f"Fotos de personas encontradas para '{parte['titulo']}':", [c["persona"] for c in seguras])
-    aprobados = seguras + revisar_fotos(parte, buscar_fotos(parte["busquedas"][:4], vistos, 4))
+    aprobados = seguras + revisar_fotos(parte, dudosas + buscar_fotos(parte["busquedas"][:4], vistos, 4))
     # Si no alcanza para cambiar de imagen, se busca otra vez en lugar de repetir
     if len(aprobados) < math.ceil(segundos / 9) and parte["busquedas"][4:]:
         print("Pocas imágenes: busco más con", parte["busquedas"][4:])
