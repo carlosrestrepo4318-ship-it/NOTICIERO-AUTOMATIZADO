@@ -33,11 +33,22 @@ def es_reciente(entrada):
     fecha = entrada.get("published_parsed") or entrada.get("updated_parsed")
     return bool(fecha) and calendar.timegm(fecha) >= LIMITE
 
+# Lo ideal son noticias de máximo 6 horas; el tope es 12. Las de 12 a 24 horas solo entran
+# si son de mucho despliegue (salen en varias partes) o si no hay nada más de ese tema
+HORAS_IDEAL, HORAS_TOPE = 6, 12
+
+
+def horas(entrada):
+    fecha = entrada.get("published_parsed") or entrada.get("updated_parsed")
+    return max(0.0, (time.time() - calendar.timegm(fecha)) / 3600)
+
+
 def titulares(url, cantidad):
     entradas = [e for e in feedparser.parse(url).entries if es_reciente(e)]
+    entradas = [e for e in entradas if horas(e) <= HORAS_TOPE] or entradas[:2]
     # Las mas nuevas primero
     entradas.sort(key=lambda e: calendar.timegm(e.get("published_parsed") or e.get("updated_parsed")), reverse=True)
-    return "\n".join("- " + e.title for e in entradas[:cantidad])
+    return "\n".join(f"- (hace {horas(e):.0f} h) {e.title}" for e in entradas[:cantidad])
 
 lista_nacional = titulares(NACIONALES, 6)
 lista_internacional = titulares(INTERNACIONALES, 4)
@@ -95,14 +106,30 @@ def leer_fuente(direccion):
         return []
 
 
+def palabras_clave(titulo):
+    return {p for p in re.findall(r"\w+", titulo.lower()) if len(p) > 4}
+
+
+def mucho_despliegue(entrada, todos):
+    # La misma noticia aparece en al menos otros 2 titulares del día
+    propias = palabras_clave(entrada.title)
+    return sum(len(propias & palabras_clave(t)) >= 3 for t in todos if t != entrada.title) >= 2
+
+
+MINIMO = {"NACIONALES": 4, "INTERNACIONALES": 4, "DEPORTES (nacional e internacional)": 4}
+
+
 def noticias_con_contexto():
     secciones = []
+    todos = set(re.sub(r"^- \(hace \d+ h\) ", "", t) for t in "\n".join(
+        [lista_nacional, lista_internacional, lista_dep_nacional, lista_dep_internacional, lista_otros]).split("\n"))
     for nombre, cantidad, fuentes in FUENTES:
         listas = []
         for medio, direccion in fuentes:
             entradas = [e for e in leer_fuente(direccion) if es_reciente(e) and e.get("title")]
             print(f"{nombre}: {len(entradas)} noticias de hoy en {direccion}")
             listas.append([(medio, e) for e in entradas])
+            todos.update(e.title for e in entradas)
         # Una de cada fuente por turnos, para que no salgan todas de la misma
         mezcla, vistos = [], set()
         for puesto in range(max([len(x) for x in listas] or [0])):
@@ -110,10 +137,20 @@ def noticias_con_contexto():
                 if puesto < len(lista) and lista[puesto][1].title not in vistos:
                     vistos.add(lista[puesto][1].title)
                     mezcla.append(lista[puesto])
+        ideales = [x for x in mezcla if horas(x[1]) <= HORAS_IDEAL]
+        buenas = [x for x in mezcla if HORAS_IDEAL < horas(x[1]) <= HORAS_TOPE]
+        viejas = sorted((x for x in mezcla if horas(x[1]) > HORAS_TOPE), key=lambda x: horas(x[1]))
+        grandes = [x for x in viejas if mucho_despliegue(x[1], todos)][:2]
+        elegidas = (ideales + buenas)[:cantidad - len(grandes)] + grandes
+        faltan = MINIMO.get(nombre, 1) - len(elegidas)
+        if faltan > 0:
+            elegidas += [x for x in viejas if x not in grandes][:faltan]
+        print(f"{nombre}: {len(ideales)} de menos de 6 h, {len(buenas)} de 6 a 12 h, "
+              f"{len(viejas)} más viejas; uso {len(elegidas)}")
         noticias = []
-        for medio, e in mezcla[:cantidad]:
+        for medio, e in elegidas:
             resumen = sin_etiquetas(e.get("summary", ""))
-            noticias.append((sin_etiquetas(e.title), medio, (resumen + " " + texto_de_la_noticia(e.get("link", ""))).strip()))
+            noticias.append((sin_etiquetas(e.title), f"{medio}, hace {horas(e):.0f} horas", (resumen + " " + texto_de_la_noticia(e.get("link", ""))).strip()))
         secciones.append((nombre, noticias))
     return secciones
 
@@ -149,15 +186,35 @@ fecha_hoy = f"{DIAS[ahora.weekday()]} {ahora.day} de {MESES[ahora.month - 1]} de
 DESPEDIDA = "Gracias por acompañarnos. Esto fue todo por hoy. Hasta mañana."
 
 def hacer_prompt(letras):
-    return f"""Eres el redactor de un noticiero colombiano serio. Con el material de abajo
-escribe un guion para leer en voz alta de unos 6 a 7 minutos (entre 850 y 1000 palabras), en español.
+    return f"""Eres el director de noticias de Búho Noticias, un noticiero colombiano serio. Decides qué
+va, en qué orden se cuenta cada cosa y cómo se mantiene pendiente a la audiencia hasta el final.
+Con el material de abajo escribe un guion para leer en voz alta de unos 6 a 7 minutos (entre 850 y 1000 palabras), en español.
 Hoy es {fecha_hoy}.
 
-COMIENZO: el primer párrafo es el saludo con los titulares, y empieza exactamente con
-"{saludo}". Sigue con "Bienvenidos a Búho Noticias. Hoy es {fecha_hoy}. Estos son los titulares."
-y luego 3 titulares, cada uno en una sola frase de máximo 12 palabras terminada en punto.
-Esos 3 titulares son de noticias que se cuentan después. El párrafo termina con el tercer
-titular, sin agregar nada más. No uses ningún otro saludo ni digas otra parte del día distinta.
+COMIENZO CON GANCHO: el primer párrafo es el saludo con los titulares, y empieza exactamente con
+"{saludo}". Sigue con una sola frase de gancho sobre la noticia más fuerte del día: el dato más
+impactante o la pregunta que todos se hacen. Después va "Bienvenidos a Búho Noticias. Hoy es
+{fecha_hoy}. Estos son los titulares." y luego 3 titulares, cada uno en una sola frase de máximo
+12 palabras terminada en punto, que den ganas de quedarse a oír la historia. Esos 3 titulares son
+de noticias que se cuentan después, y al menos uno es de las últimas (deportes, salud, tecnología
+o farándula). El párrafo termina con el tercer titular, sin agregar nada más. No uses ningún otro
+saludo ni digas otra parte del día distinta.
+
+MANTENER LA AUDIENCIA:
+- Cada noticia arranca con su dato más fuerte, no con "según el medio tal" ni con antecedentes.
+- Explica por qué le importa a la gente en su vida diaria, si el material lo permite.
+- Al final de las noticias 2, 4 y 6 agrega una frase corta que anuncie algo que viene más adelante,
+  concreta y distinta cada vez, por ejemplo "Y en unos minutos, la decisión que cambia el fútbol
+  colombiano". Va en el mismo párrafo.
+- Varía la forma de empezar y de pasar de una noticia a otra.
+- El gancho siempre es verdad: nada de exagerar, alarmar, prometer algo que no se cuenta ni opinar.
+  Con muertos, heridos o tragedias, tono sobrio y sin suspenso.
+
+QUÉ TAN RECIENTES: junto a cada noticia dice hace cuántas horas salió. Prefiere las de 6 horas o
+menos, siempre que sean importantes. Usa hasta de 12 horas. Una de más de 12 horas solo va si es de
+mucho despliegue o si no hay otra de ese tema, y entonces cuenta lo último que se sabe. Entre una
+muy nueva pero menor y una importante de pocas horas más, gana la importante.
+No digas en el guion hace cuántas horas salió la noticia.
 
 NOTICIAS: son 9 en total, ni una menos ni una más, y bien contadas. Escoge las más importantes
 en cada tema, exactamente en este orden:
@@ -169,7 +226,7 @@ en cada tema, exactamente en este orden:
 8: una de tecnología.
 9: una de farándula (artistas, música, cine, televisión o cultura).
 Una noticia que sale en varios medios suele ser más importante.
-Cada noticia va en su propio párrafo, de 5 a 6 frases cortas (unas 85 palabras), y cuenta:
+Cada noticia va en su propio párrafo, de 5 a 6 frases cortas (unas 90 palabras), y cuenta:
 qué pasó, dónde y cuándo, quiénes participan, por qué pasó o qué venía de antes, y qué
 sigue o a quién afecta.
 Prefiere las noticias que traen detalles. Si de una noticia importante solo hay titular,
