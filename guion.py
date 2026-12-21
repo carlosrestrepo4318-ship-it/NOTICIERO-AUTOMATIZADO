@@ -53,14 +53,15 @@ lista_otros = "\n".join([
 NAVEGADOR = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) NoticieroAutomatizado/2.0"}
 ELTIEMPO = "https://www.eltiempo.com/rss/"
 FUENTES = [
-    ("NACIONALES", 9, [("El Tiempo", ELTIEMPO + "colombia.xml"), ("El Tiempo", ELTIEMPO + "politica.xml"),
+    ("NACIONALES", 8, [("El Tiempo", ELTIEMPO + "colombia.xml"), ("El Tiempo", ELTIEMPO + "politica.xml"),
                        ("El Tiempo", ELTIEMPO + "justicia.xml"), ("El Tiempo", ELTIEMPO + "economia.xml")]),
     ("INTERNACIONALES", 6, [("El Tiempo", ELTIEMPO + "mundo.xml"),
                             ("BBC Mundo", "https://feeds.bbci.co.uk/mundo/rss.xml"),
                             ("DW", "https://rss.dw.com/xml/rss-sp-all")]),
-    ("DEPORTES", 4, [("El Tiempo", ELTIEMPO + "deportes.xml")]),
-    ("OTROS TEMAS", 4, [("El Tiempo", ELTIEMPO + "salud.xml"), ("El Tiempo", ELTIEMPO + "tecnosfera.xml"),
-                        ("El Tiempo", ELTIEMPO + "cultura.xml")]),
+    ("DEPORTES (nacional e internacional)", 9, [("El Tiempo", ELTIEMPO + "deportes.xml")]),
+    ("SALUD", 3, [("El Tiempo", ELTIEMPO + "salud.xml")]),
+    ("TECNOLOGÍA", 3, [("El Tiempo", ELTIEMPO + "tecnosfera.xml")]),
+    ("FARÁNDULA", 3, [("El Tiempo", ELTIEMPO + "cultura.xml")]),
 ]
 
 
@@ -149,7 +150,7 @@ DESPEDIDA = "Gracias por acompañarnos. Esto fue todo por hoy. Hasta mañana."
 
 def hacer_prompt(letras):
     return f"""Eres el redactor de un noticiero colombiano serio. Con el material de abajo
-escribe un guion para leer en voz alta de 3 a 4 minutos (entre 480 y 580 palabras), en español.
+escribe un guion para leer en voz alta de unos 6 a 7 minutos (entre 850 y 1000 palabras), en español.
 Hoy es {fecha_hoy}.
 
 COMIENZO: el primer párrafo es el saludo con los titulares, y empieza exactamente con
@@ -158,9 +159,16 @@ y luego 3 titulares, cada uno en una sola frase de máximo 12 palabras terminada
 Esos 3 titulares son de noticias que se cuentan después. El párrafo termina con el tercer
 titular, sin agregar nada más. No uses ningún otro saludo ni digas otra parte del día distinta.
 
-NOTICIAS: son 5 en total, ni una menos ni una más, y bien contadas. Escoge solo las más importantes para el país:
-3 nacionales, 1 internacional y 1 de deportes, en ese orden. Solo si un tema de salud,
-tecnología o farándula es de verdad más importante, cámbialo por una de las nacionales. Una noticia que sale en varios medios suele ser más importante.
+NOTICIAS: son 9 en total, ni una menos ni una más, y bien contadas. Escoge las más importantes
+en cada tema, exactamente en este orden:
+1 y 2: dos nacionales (de Colombia).
+3 y 4: dos internacionales.
+5: una de deporte nacional (deportistas o equipos colombianos).
+6: una de deporte internacional.
+7: una de salud.
+8: una de tecnología.
+9: una de farándula (artistas, música, cine, televisión o cultura).
+Una noticia que sale en varios medios suele ser más importante.
 Cada noticia va en su propio párrafo, de 5 a 6 frases cortas (unas 85 palabras), y cuenta:
 qué pasó, dónde y cuándo, quiénes participan, por qué pasó o qué venía de antes, y qué
 sigue o a quién afecta.
@@ -205,7 +213,7 @@ guion = None
 incompleto = ""
 modelos = [modelo, "gemini-flash-lite-latest", modelo, "gemini-pro-latest", "gemini-flash-lite-latest", modelo]
 sin_cupo = set()
-cortos, completo = 0, ""      # guiones completos pero con menos de 5 noticias
+cortos, completo = 0, ""      # guiones completos pero con menos de 9 noticias
 for intento, este_modelo in enumerate(modelos, 1):
     if este_modelo in sin_cupo:
         continue
@@ -223,12 +231,12 @@ for intento, este_modelo in enumerate(modelos, 1):
             texto = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
             parrafos = len([p for p in texto.split("\n") if p.strip()])
             if "Hasta mañana" in texto[-200:]:
-                # Saludo + 5 noticias + despedida = 7 párrafos
-                if parrafos >= 7 or cortos >= 2:
+                # Saludo + 9 noticias + despedida = 11 párrafos
+                if parrafos >= 11 or cortos >= 2:
                     guion = texto
                     break
                 cortos += 1
-                print(f"Intento {intento}: llegaron {parrafos - 2} noticias y son 5, pruebo otra vez")
+                print(f"Intento {intento}: llegaron {parrafos - 2} noticias y son 9, pruebo otra vez")
                 if len(texto) > len(completo):
                     completo = texto
                 time.sleep(10)
@@ -257,8 +265,8 @@ if guion is None and GROQ:
             r = requests.post("https://api.groq.com/openai/v1/chat/completions",
                               headers={"Authorization": "Bearer " + GROQ},
                               json={"model": modelo_groq, "temperature": 0.4,
-                                    "max_tokens": 3000,
-                                    "messages": [{"role": "user", "content": hacer_prompt(300)}]},
+                                    "max_tokens": 3500,
+                                    "messages": [{"role": "user", "content": hacer_prompt(150)}]},
                               timeout=180)
             if r.status_code == 200:
                 texto = (r.json()["choices"][0]["message"]["content"] or "").strip()

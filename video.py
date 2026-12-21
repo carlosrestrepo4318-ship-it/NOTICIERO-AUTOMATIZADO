@@ -124,6 +124,8 @@ def preguntar_groq(contenido, vista=False):
                   "temperature": 0.2, "max_tokens": 1500 if vista else 4500}
         if sin_pensar and "qwen" in modelo:
             cuerpo["reasoning_effort"] = "none"
+        elif "gpt-oss" in modelo:
+            cuerpo["reasoning_effort"] = "low"
         try:
             r = requests.post(URL_GROQ + "/chat/completions", headers={"Authorization": "Bearer " + GROQ},
                               json=cuerpo, timeout=90)
@@ -1391,7 +1393,13 @@ def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_sua
     return salida
 
 
+# La presentadora está apagada por ahora. Para volver a usarla: cambiar False por True
+USAR_PRESENTADORA = False
+
+
 def video_cabezote():
+    if not USAR_PRESENTADORA:
+        return None
     # cabezote.mp4 sirve todos los días. Si hay varios (cabezote1.mp4, cabezote2.mp4...) se turnan
     varios = [f"cabezote{n}.mp4" for n in range(1, 32) if os.path.exists(f"cabezote{n}.mp4")]
     if varios:
