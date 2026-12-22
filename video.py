@@ -428,17 +428,20 @@ def alinear(partes, total):
         raise ValueError("lo que se oye no se parece al guion")
     puntos = sorted(parejas.items())
 
-    def segundo(n):
+    def exacto(n):
         if n in parejas:
-            t = parejas[n]
-        else:
-            antes = max([p for p in puntos if p[0] < n], default=(0, 0.0))
-            despues = min([p for p in puntos if p[0] > n], default=(len(guion), total))
-            t = antes[1] + (despues[1] - antes[1]) * (n - antes[0]) / max(1, despues[0] - antes[0])
+            return parejas[n]
+        antes = max([p for p in puntos if p[0] < n], default=(0, 0.0))
+        despues = min([p for p in puntos if p[0] > n], default=(len(guion), total))
+        return antes[1] + (despues[1] - antes[1]) * (n - antes[0]) / max(1, despues[0] - antes[0])
+
+    def segundo(n):
+        t = exacto(n)
         # Se corta en la pausa que hay justo antes de esa palabra
         cerca = [(d, s) for s, d in pausas if t - 1.6 <= s <= t + 0.5]
         return max(cerca)[1] if cerca else max(0.0, t - 0.08)
 
+    segundo.exacto = exacto
     return segundo
 
 
@@ -651,6 +654,67 @@ def foto_de_wikipedia(nombre, tema=""):
     return lista
 
 
+def candidatos_wiki_video(termino):
+    # Videos libres de Wikimedia Commons: muchos son de entidades públicas
+    clave = ("wikivideo", termino)
+    if clave in cache:
+        return cache[clave]
+    lista = []
+    try:
+        r = pedir_wiki(WIKI, {"action": "query", "format": "json", "generator": "search",
+                              "gsrsearch": f"filetype:video {termino}", "gsrnamespace": 6, "gsrlimit": 8,
+                              "prop": "videoinfo", "viprop": "url|size|mime|extmetadata|derivatives", "viurlwidth": 640})
+        paginas = r.json().get("query", {}).get("pages", {}) if r.status_code == 200 else {}
+        for p in sorted(paginas.values(), key=lambda x: x.get("index", 99)):
+            info = (p.get("videoinfo") or [{}])[0]
+            versiones = [d for d in info.get("derivatives", []) if 480 <= (d.get("height") or 0) <= 1080 and d.get("src")]
+            if not versiones or not info.get("thumburl") or (info.get("duration") or 0) > 900:
+                continue
+            mejor = min(versiones, key=lambda d: abs(d["height"] - 720))
+            meta = info.get("extmetadata", {})
+            titulo = p.get("title", "").removeprefix("File:")
+            lista.append({"tipo": "video", "id": "wiki:" + titulo, "enlace": mejor["src"], "mini": info["thumburl"],
+                          "pequeno": None, "largo": info.get("duration") or 0,
+                          "credito": f"{titulo} - {limpiar(meta.get('Artist', {}).get('value')) or 'Autor desconocido'} - "
+                                     f"{limpiar(meta.get('LicenseShortName', {}).get('value')) or 'ver la página'} - "
+                                     f"{info.get('descriptionurl', '')}"})
+    except Exception as error:
+        print("Error buscando videos en Wikimedia:", type(error).__name__)
+    cache[clave] = lista
+    return lista
+
+
+PEXELS = os.environ.get("PEXELS_API_KEY", "").strip()
+
+
+def candidatos_pexels(termino):
+    # Pexels: banco gratis de fotos y videos. Solo funciona si está su clave gratis en los Secrets
+    clave = ("pexels", termino)
+    if clave in cache or not PEXELS:
+        return cache.get(clave, [])
+    lista = []
+    try:
+        cabeza = {**CABECERA, "Authorization": PEXELS}
+        r = requests.get("https://api.pexels.com/videos/search", headers=cabeza, timeout=30,
+                         params={"query": termino, "per_page": 6, "orientation": "landscape"})
+        for v in r.json().get("videos", []) if r.status_code == 200 else []:
+            archivos = [a for a in v.get("video_files", []) if 700 <= (a.get("height") or 0) <= 1080]
+            if archivos:
+                lista.append({"tipo": "video", "id": f"pexels:{v['id']}", "enlace": archivos[0]["link"],
+                              "mini": v.get("image"), "pequeno": None})
+        r = requests.get("https://api.pexels.com/v1/search", headers=cabeza, timeout=30,
+                         params={"query": termino, "per_page": 6, "orientation": "landscape"})
+        for f in r.json().get("photos", []) if r.status_code == 200 else []:
+            lista.append({"tipo": "foto", "id": f"pexelsf:{f['id']}", "enlace": f["src"]["large2x"],
+                          "mini": f["src"]["medium"], "pequeno": None})
+        if r.status_code != 200:
+            print("Pexels respondió", r.status_code)
+    except Exception as error:
+        print("Error buscando en Pexels:", type(error).__name__)
+    cache[clave] = lista
+    return lista
+
+
 def candidatos_wiki_tema(termino):
     # Wikimedia también sirve para temas y lugares, no solo para personas
     return [{k: v for k, v in c.items() if k != "persona"} for c in candidatos_wiki(termino)]
@@ -684,7 +748,7 @@ DESCARTAR = ["a tv news anchor sitting at a desk in a studio", "a journalist hol
              "a person talking to the camera", "a company logo", "a page full of text", "a poster with big letters",
              "a cartoon drawing", "a map", "an abstract background", "a blurry photo of nothing",
              "a mountain landscape", "a flower", "a cat or a dog", "a plate of food", "a priest", "a wedding",
-             "a woman posing for a portrait", "a beach at sunset", "a sports ball on the grass",
+             "a woman posing for a portrait", "a portrait of a man in a suit", "a man giving a speech at a podium", "a beach at sunset", "a sports ball on the grass",
              "an office desk with a laptop"]
 # En las noticias de Colombia tampoco sirven fotos que se vean de otra parte del mundo
 OTRO_PAIS = ["a european town with old buildings", "a snowy winter landscape", "a street in europe",
@@ -870,6 +934,8 @@ def revisar_fotos(parte, lista):
         "Las marcadas como \"foto de archivo de\" son fotos reales de Wikimedia: apruébalas "
         "solo si muestran de verdad a esa persona, institución o lugar, y si ese nombre "
         "aparece en la noticia. "
+        "Descarta los retratos o fotos donde una sola persona es la protagonista y se le reconoce la cara, "
+        "aunque sean del tema: el televidente se pregunta quién es. "
         "Descarta las que no tengan relación, las que tengan textos o logos grandes, y las "
         "que puedan confundir o parecer de otra noticia. "
         "Descarta SIEMPRE cualquier imagen de presentadores, periodistas, reporteros, "
@@ -931,7 +997,7 @@ def es_de_la_persona(c):
     return bool(palabras) and palabras[-1] in titulo
 
 
-MAX_POR_NOTICIA = 60
+MAX_POR_NOTICIA = 80
 
 
 def buscar_fotos(terminos, vistos, por_fuente, fuentes=("video", "foto", "openverse")):
@@ -939,13 +1005,15 @@ def buscar_fotos(terminos, vistos, por_fuente, fuentes=("video", "foto", "openve
     for termino in terminos:
         for tipo in fuentes:
             opciones = (candidatos_openverse(termino) if tipo == "openverse" else
+                        candidatos_wiki_video(termino) if tipo == "wikivideo" else
+                        candidatos_pexels(termino) if tipo == "pexels" else
                         candidatos_wiki_tema(termino) if tipo == "wiki" else candidatos(tipo, termino))
             agregados = 0
             for c in opciones:
                 clave = (c["tipo"], c["id"])
                 if clave in usados or clave in vistos:
                     continue
-                lista.append({**c, "local": fuentes == ("wiki",)})
+                lista.append({**c, "local": tipo in ("wiki", "wikivideo")})
                 vistos.add(clave)
                 agregados += 1
                 if agregados == por_fuente:
@@ -1034,8 +1102,8 @@ def material_de_parte(parte, segundos=30):
     # Para cada cosa que se nombra: fotos reales de archivo con su nombre, y banco de imágenes
     lista = []
     for e, (archivo, stock) in enumerate(zip(parte["archivo"], parte["busquedas"])):
-        encontradas = (buscar_fotos([archivo], vistos, 4, ("wiki",)) if archivo else []) + \
-            buscar_fotos([stock], vistos, 2, ("video", "foto") if e % 2 else ("video", "foto", "openverse"))
+        encontradas = (buscar_fotos([archivo], vistos, 4, ("wiki", "wikivideo")) if archivo else []) + \
+            buscar_fotos([stock], vistos, 2, ("video", "foto", "pexels") if e % 2 else ("video", "foto", "pexels", "openverse"))
         lista += [{**c, "origen": e} for c in encontradas]
     aprobados = seguras + revisar_fotos(parte, dudosas + lista)
     if len(aprobados) < 3 and parte["escenas"]:
@@ -1189,7 +1257,7 @@ def con_letrero(capa, nombre, cargo, salida, pais=""):
     return salida
 
 
-def con_credito(capa, credito, salida):
+def texto_credito(credito):
     # Crédito pequeño de la foto, arriba a la izquierda, mientras se ve
     partes_credito = credito.split(" - ")
     if "foto oficial" in credito:
@@ -1199,6 +1267,11 @@ def con_credito(capa, credito, salida):
     else:
         sitio = "Openverse" if partes_credito[2].startswith("CC ") and "commons.wikimedia" not in credito else "Wikimedia Commons"
         texto = f"Foto: {partes_credito[-3][:45]} / {sitio} ({partes_credito[-2][:18]})"
+    return texto
+
+
+def con_credito(capa, credito, salida):
+    texto = texto_credito(credito)
     img = Image.open(capa).convert("RGBA")
     d = ImageDraw.Draw(img)
     f = ImageFont.truetype(ruta_fuente("texto"), 22)
@@ -1859,7 +1932,8 @@ def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_sua
         fundidos += f",fade=t=out:s={max(0, cuadros - n)}:n={n}"
     final = "[b][1:v]overlay=0:0,format=yuv420p" + fundidos + "[v]"
     if tipo == "video":
-        entrada = ["-stream_loop", "-1", "-i", archivo]
+        largo_video = duracion(archivo)
+        entrada = (["-ss", f"{largo_video * 0.2:.1f}"] if largo_video > 40 else ["-stream_loop", "-1"]) + ["-i", archivo]
         filtro = (f"[0:v]scale={ANCHO}:{ALTO}:force_original_aspect_ratio=increase,"
                   f"crop={ANCHO}:{ALTO},fps={FPS},setsar=1[b];" + final)
     elif tipo == "foto":
@@ -2001,6 +2075,155 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
     return tomas
 
 
+# ---------------- CLIPS VERTICALES (TikTok, Reels, Shorts) ----------------
+VENTANA = (1080, 900, 400)   # ancho, alto y altura a la que va la imagen
+
+
+def marco_vertical(titulo, seccion, fecha, nombre):
+    # Fondo con hueco para la imagen, logo y titular grande
+    ancho, alto, arriba = VENTANA
+    img = Image.new("RGBA", (1080, 1920))
+    d = ImageDraw.Draw(img)
+    for y in range(1920):
+        d.line([(0, y), (1080, y)], fill=tuple(int(a + (b - a) * y / 1920) for a, b in zip((20, 46, 96), AZUL_NOCHE)))
+
+    def f(tipo, tam):
+        return ImageFont.truetype(ruta_fuente(tipo), tam)
+    d.rectangle([60, 92, 70, 142], fill=ROJO)
+    d.text((86, 90), "BÚHO NOTICIAS", font=f("titular", 40), fill=BLANCO)
+    marca = ETIQUETAS.get(seccion, "NOTICIAS")
+    w = d.textlength(marca, font=f("marca", 26))
+    d.rectangle([1020 - w - 36, 94, 1020, 140], fill=ROJO)
+    d.text((1020 - w - 18, 100), marca, font=f("marca", 26), fill=BLANCO)
+    tam = 74
+    while tam > 44:
+        lineas = partir(d, titulo.upper(), f("titular", tam), 960, 9)
+        if len(lineas) <= (2 if tam > 58 else 3) and max(d.textlength(x, font=f("titular", tam)) for x in lineas) <= 960:
+            break
+        tam -= 4
+    y = 172 + (210 - len(lineas) * tam * 1.12) / 2
+    for linea in lineas:
+        d.text((60, y), linea, font=f("titular", tam), fill=BLANCO)
+        y += tam * 1.12
+    d.rectangle([0, arriba - 6, 1080, arriba], fill=ROJO)
+    d.rectangle([0, arriba + alto, 1080, arriba + alto + 6], fill=ROJO)
+    img.paste((0, 0, 0, 0), (0, arriba, ancho, arriba + alto))
+    d.text((60, 1580), fecha, font=f("texto", 30), fill=GRIS_CLARO)
+    img.save(nombre)
+
+
+def encima_vertical(t, nombre):
+    # Crédito de la foto y letrero de la persona, sobre la ventana
+    ancho, alto, _ = VENTANA
+    img = Image.new("RGBA", (ancho, alto), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    if t["credito"]:
+        texto = texto_credito(t["credito"])
+        f = ImageFont.truetype(ruta_fuente("texto"), 22)
+        d.rectangle([20, 18, 44 + d.textlength(texto, font=f), 52], fill=(0, 0, 0, 130))
+        d.text((32, 21), texto, font=f, fill=(255, 255, 255, 230))
+    if t["persona"] and t["cargo"]:
+        f1, f2 = ImageFont.truetype(ruta_fuente("titular"), 44), ImageFont.truetype(ruta_fuente("texto"), 28)
+        w = int(max(d.textlength(t["persona"], font=f1), d.textlength(t["cargo"], font=f2))) + 60
+        d.rectangle([40, alto - 150, 40 + w, alto - 40], fill=(*AZUL_NOCHE, 238))
+        d.rectangle([40, alto - 150, 48, alto - 40], fill=ROJO)
+        d.text((68, alto - 144), t["persona"], font=f1, fill=BLANCO)
+        d.text((70, alto - 86), t["cargo"], font=f2, fill=GRIS_CLARO)
+        bandera = imagen_bandera(t["pais"]) if len(t["pais"]) == 2 else None
+        if bandera and 40 + w + 110 * bandera.width / bandera.height < ancho:
+            img.paste(bandera.resize((int(110 * bandera.width / bandera.height), 110), Image.LANCZOS), (40 + w, alto - 150))
+    img.save(nombre)
+
+
+def subtitulos(texto, antes, inicio, largo, segundo, nombre):
+    # Subtítulos de a pocas palabras, al ritmo de la voz
+    def hora(t):
+        t = max(0, t)
+        return f"{int(t // 3600)}:{int(t // 60) % 60:02d}:{t % 60:05.2f}"
+    grupos, actual, n = [], [], antes
+    total = max(1, len(palabras_de(texto)))
+    for palabra in texto.split():
+        cuantas = len(palabras_de(palabra))
+        if actual and (len(" ".join(x for x, _ in actual)) + len(palabra) > 26 or actual[-1][0][-1] in ".;:?!"):
+            grupos.append(actual)
+            actual = []
+        actual.append((palabra, n))
+        n += cuantas
+    if actual:
+        grupos.append(actual)
+    tiempos = [(segundo.exacto(g[0][1]) - inicio) if segundo else largo * (g[0][1] - antes) / total for g in grupos] + [largo]
+    lineas = ["[Script Info]", "PlayResX: 1080", "PlayResY: 1920", "WrapStyle: 0", "", "[V4+ Styles]",
+              "Format: Name,Fontname,Fontsize,PrimaryColour,OutlineColour,BackColour,Bold,BorderStyle,Outline,Shadow,"
+              "Alignment,MarginL,MarginR,MarginV",
+              "Style: S,DejaVu Sans,62,&H00FFFFFF,&H00180A04,&H00000000,-1,1,4,0,8,50,50,1345", "", "[Events]",
+              "Format: Layer,Start,End,Style,Text"]
+    for g, a, b in zip(grupos, tiempos, tiempos[1:]):
+        if b > a:
+            limpio = " ".join(x for x, _ in g).replace("{", "(").replace("}", ")")
+            lineas.append(f"Dialogue: 0,{hora(a)},{hora(b)},S,{limpio}")
+    with open(nombre, "w", encoding="utf-8") as archivo:
+        archivo.write("\n".join(lineas) + "\n")
+
+
+def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fecha):
+    ancho, alto, arriba = VENTANA
+    piezas = []
+    for k, t in enumerate(registro):
+        encima, salida = f"v_{indice:02d}_{k:02d}.png", f"v_{indice:02d}_{k:02d}.mp4"
+        encima_vertical(t, encima)
+        if t["tipo"] == "video":
+            largo_video = duracion(t["archivo"])
+            entrada = (["-ss", f"{largo_video * 0.2:.1f}"] if largo_video > 40 else ["-stream_loop", "-1"]) + ["-i", t["archivo"]]
+            base = f"[0:v]fps={FPS},scale={ancho}:{alto}:force_original_aspect_ratio=increase,crop={ancho}:{alto},setsar=1[b];"
+        elif t["tipo"] == "foto":
+            entrada = ["-loop", "1", "-framerate", str(FPS), "-i", t["archivo"]]
+            base = (f"[0:v]scale={ancho * 2}:{alto * 2}:force_original_aspect_ratio=increase,crop={ancho * 2}:{alto * 2}"
+                    f":(iw-ow)/2:(ih-oh)/3,zoompan=z='1+0.08*on/{t['cuadros']}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                    f":d=1:s={ancho}x{alto}:fps={FPS},setsar=1[b];")
+        else:
+            entrada = ["-f", "lavfi", "-i", f"color=c=0x0b2447:s={ancho}x{alto}:r={FPS}"]
+            base = "[0:v]setsar=1[b];"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + entrada + ["-i", encima, "-filter_complex",
+                        base + "[b][1:v]overlay=0:0,format=yuv420p[v]", "-map", "[v]", "-an", "-frames:v", str(t["cuadros"]),
+                        "-r", str(FPS), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", salida], check=True)
+        piezas.append(salida)
+    with open(f"v_{indice:02d}.txt", "w") as lista:
+        lista.write("".join(f"file '{p}'\n" for p in piezas))
+    marco_vertical(parte["titulo"], seccion_de(parte), fecha, f"marco_{indice:02d}.png")
+    subtitulos(parte["texto"], antes, inicio, largo, segundo, f"sub_{indice:02d}.ass")
+    nombre = "-".join(palabras_de(parte["titulo"]))[:50]
+    salida = f"clips/{indice:02d}_{nombre}.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", f"v_{indice:02d}.txt",
+                    "-i", f"marco_{indice:02d}.png", "-i", voz, "-filter_complex",
+                    f"[0:v]pad=1080:1920:0:{arriba}[p];[p][1:v]overlay=0:0,ass=sub_{indice:02d}.ass,format=yuv420p[v];"
+                    f"[2:a]apad=pad_dur=0.4[a]", "-map", "[v]", "-map", "[a]", "-t", f"{largo + 0.3:.2f}",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "aac", "-b:a", "160k",
+                    "-movflags", "+faststart", salida], check=True)
+    return salida
+
+
+def hacer_clips(partes, registros, voces, cortes, segundo, fecha):
+    os.makedirs("clips", exist_ok=True)
+    antes, hechos = 0, 0
+    for indice, parte in enumerate(partes):
+        cuantas = len(palabras_de(parte["texto"]))
+        if indice in registros:
+            try:
+                largo, texto = voces[indice][1], parte["texto"]
+                corte = parte.get("sin_despedida")
+                if corte and segundo:
+                    # El último clip termina antes de la despedida
+                    texto = corte
+                    largo = max(5, segundo(antes + len(palabras_de(corte))) - cortes[indice])
+                hacer_clip(indice, {**parte, "texto": texto}, registros[indice], voces[indice][0], antes,
+                           cortes[indice], largo, segundo, fecha)
+                hechos += 1
+            except Exception as error:
+                print("No pude hacer el clip vertical de", parte["titulo"], type(error).__name__, str(error)[:200])
+        antes += cuantas
+    print("Clips verticales listos:", hechos)
+
+
 def guardar_descripcion(partes, fecha):
     # Texto aparte para copiar en YouTube, Instagram y TikTok: temas, fuentes y créditos
     fuentes = []
@@ -2014,7 +2237,7 @@ def guardar_descripcion(partes, fecha):
     if fuentes:
         lineas += ["", "Fuentes de las noticias:"] + [f"- {f['medio']}: {f['enlace']}" for f in fuentes]
     lineas += ["", "Voz creada con inteligencia artificial. Las imágenes son de archivo o ilustrativas.",
-               "Imágenes: Pixabay, Wikimedia Commons y Openverse."]
+               "Imágenes: Pixabay, Pexels, Wikimedia Commons y Openverse."]
     if mapas_hechos:
         lineas.append("Mapas: © colaboradores de OpenStreetMap (openstreetmap.org/copyright)")
     if creditos:
@@ -2025,6 +2248,14 @@ def guardar_descripcion(partes, fecha):
         lineas += ["", "Fuentes: " + ", ".join(medios)]
     lineas += ["Voz con IA. Imágenes de archivo: Pixabay, Wikimedia Commons y Openverse; mapas: OpenStreetMap.", "",
                "#Noticias #Colombia #BuhoNoticias"]
+    lineas += ["", "", "===== TEXTO PARA CADA CLIP VERTICAL (TikTok, Reels, Shorts, Facebook) ====="]
+    etiquetas = {"nacional": "#Colombia", "internacional": "#Mundo", "deportes_nacional": "#FutbolColombiano",
+                 "deportes_internacional": "#Futbol", "salud": "#Salud", "tecnologia": "#Tecnologia",
+                 "farandula": "#Farandula"}
+    for n, p in enumerate(partes[1:], 1):
+        primera = re.split(r"(?<=[.!?])\s+", p["texto"])[0]
+        lineas += ["", f"--- Clip {n:02d} ---", p["titulo"], primera,
+                   f"{etiquetas.get(seccion_de(p), '#Actualidad')} #Noticias #BuhoNoticias"]
     with open("descripcion.txt", "w", encoding="utf-8") as archivo:
         archivo.write("\n".join(lineas) + "\n")
     print("Descripción guardada:", len(creditos), "créditos de fotos y", len(fuentes), "fuentes")
@@ -2093,6 +2324,7 @@ def principal():
         ultima_parte = partes[-1]
         if (ultima_parte.get("seccion") == "despedida" or "despedida" in ultima_parte["titulo"].lower()
                 or ("hasta mañana" in ultima_parte["texto"].lower() and len(ultima_parte["texto"]) < 300)):
+            partes[-2]["sin_despedida"] = partes[-2]["texto"]
             partes[-2]["texto"] += " " + ultima_parte["texto"]
             partes.pop()
             print("La despedida quedó unida a la última noticia")
@@ -2126,6 +2358,7 @@ def principal():
     for indice, parte in enumerate(partes):
         if indice > 0 or ultima == 0:
             materiales[indice] = material_de_parte(parte, voces[indice][1])
+    registros = {}
     for indice, parte in enumerate(partes):
         if indice > 0:
             imagen = f"cortinilla_{indice:02d}.png"
@@ -2187,6 +2420,10 @@ def principal():
                 otras = [c for c in aprobados if id(c) not in planeadas and not parte.get("cargos", {}).get(c.get("persona"))]
                 tipo, archivo = material_de_toma(numero, otras or aprobados, parte, k)
                 credito = ultimo_credito
+            quien = plan[k].get("persona") if isinstance(plan.get(k), dict) else ""
+            registros.setdefault(indice, []).append(
+                {"tipo": tipo, "archivo": archivo, "cuadros": cuadros, "credito": credito if archivo else "",
+                 "persona": quien or "", "cargo": parte["cargos"].get(quien, ""), "pais": parte["paises"].get(quien, "")})
             if credito and archivo:
                 capa_toma = con_credito(capa_toma, credito, f"credito_{numero:03d}.png")
             tomas.append(hacer_toma(numero, tipo, archivo, cuadros, capa_toma,
@@ -2205,6 +2442,7 @@ def principal():
                     "-map", "0:v", "-map", "1:a", "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "160k", "-shortest", "noticiero.mp4"], check=True)
     poner_intro("intro.mp4", ruta_cierre="cierre.mp4")
+    hacer_clips(partes, registros, voces, cortes, segundo, fecha)
     guardar_descripcion(partes, fecha)
     if sin_foto:
         print("PERSONAS SIN FOTO LIBRE HOY:", "; ".join(sin_foto))

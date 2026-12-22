@@ -88,7 +88,9 @@ FUENTES = [
                              ("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/"
                                          "internacional/portada"),
                              ("El Tiempo", ELTIEMPO + "mundo.xml")]),
-    ("DEPORTES (nacional e internacional)", 10, [("El Tiempo", ELTIEMPO + "deportes.xml"),
+    ("DEPORTES (nacional e internacional)", 14, [("El Tiempo", ELTIEMPO + "deportes.xml"),
+                                                 ("AS Colombia", "https://colombia.as.com/rss/tags/ultimas_noticias.xml"),
+                                                 ("Marca", "https://e00-marca.uecdn.es/rss/futbol/futbol-internacional.xml"),
                                                  ("Infobae", arc("infobae.com", "deportes")),
                                                  ("Semana", arc("semana.com", "deportes")),
                                                  ("El Espectador", arc("elespectador.com", "deportes")),
@@ -144,7 +146,7 @@ def mucho_despliegue(entrada, todos):
     return sum(len(propias & palabras_clave(t)) >= 3 for t in todos if t != entrada.title) >= 2
 
 
-MINIMO = {"NACIONALES": 6, "INTERNACIONALES": 5, "DEPORTES (nacional e internacional)": 4}
+MINIMO = {"NACIONALES": 6, "INTERNACIONALES": 5, "DEPORTES (nacional e internacional)": 7}
 
 
 def noticias_con_contexto():
@@ -219,7 +221,7 @@ DESPEDIDA = "Gracias por acompañarnos. Esto fue todo por hoy. Hasta mañana."
 def hacer_prompt(letras):
     return f"""Eres el director de noticias de Búho Noticias, un noticiero colombiano serio. Decides qué
 va, en qué orden se cuenta cada cosa y cómo se mantiene pendiente a la audiencia hasta el final.
-Con el material de abajo escribe un guion para leer en voz alta de unos 6 a 7 minutos (entre 780 y 900 palabras), en español.
+Con el material de abajo escribe un guion para leer en voz alta de unos 6 a 7 minutos (entre 820 y 950 palabras), en español.
 Hoy es {fecha_hoy}.
 
 COMIENZO: el primer párrafo es el saludo con los titulares, y empieza exactamente con
@@ -245,15 +247,16 @@ mucho despliegue o si no hay otra de ese tema, y entonces cuenta lo último que 
 muy nueva pero menor y una importante de pocas horas más, gana la importante.
 No digas en el guion hace cuántas horas salió la noticia.
 
-NOTICIAS: son 12 en total, ni una menos ni una más, y bien contadas. Escoge las más importantes
+NOTICIAS: son 13 en total, ni una menos ni una más, y bien contadas. Escoge las más importantes
 en cada tema, exactamente en este orden:
-1 a 4: cuatro nacionales (de Colombia).
-5 a 7: tres internacionales.
-8: una de deporte nacional (deportistas o equipos colombianos).
-9: una de deporte internacional.
-10: una de salud.
-11: una de tecnología.
-12: una de farándula (artistas, música, cine, televisión o cultura).
+1 a 3: tres nacionales (de Colombia).
+4 a 6: tres internacionales.
+7 y 8: dos de fútbol nacional (equipos, liga, selección o jugadores colombianos). Solo si no hay
+dos de fútbol, una puede ser de otro deporte colombiano importante.
+9 y 10: dos de fútbol internacional.
+11: una de salud.
+12: una de tecnología.
+13: una de farándula (artistas, música, cine, televisión o cultura).
 Una noticia que sale en varios medios suele ser más importante.
 Cada noticia va en su propio párrafo, de 3 a 4 frases cortas: entre 55 y 65 palabras, y nunca más
 de 75. Corta pero explicada: qué pasó y dónde, por qué pasó o qué venía de antes, y a quién afecta
@@ -306,7 +309,7 @@ guion = None
 incompleto = ""
 modelos = [modelo, "gemini-flash-lite-latest", modelo, "gemini-pro-latest", "gemini-flash-lite-latest", modelo]
 sin_cupo = set()
-cortos, completo = 0, ""      # guiones completos pero con menos de 12 noticias
+cortos, completo = 0, ""      # guiones completos pero con menos de 13 noticias
 for intento, este_modelo in enumerate(modelos, 1):
     if este_modelo in sin_cupo:
         continue
@@ -324,12 +327,12 @@ for intento, este_modelo in enumerate(modelos, 1):
             texto = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
             parrafos = len([p for p in texto.split("\n") if p.strip()])
             if "Hasta mañana" in texto[-200:]:
-                # Saludo + 12 noticias + despedida = 14 párrafos
-                if parrafos >= 14 or cortos >= 2:
+                # Saludo + 13 noticias + despedida = 15 párrafos
+                if parrafos >= 15 or cortos >= 2:
                     guion = texto
                     break
                 cortos += 1
-                print(f"Intento {intento}: llegaron {parrafos - 2} noticias y son 12, pruebo otra vez")
+                print(f"Intento {intento}: llegaron {parrafos - 2} noticias y son 13, pruebo otra vez")
                 if len(texto) > len(completo):
                     completo = texto
                 time.sleep(10)

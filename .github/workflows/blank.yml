@@ -20,6 +20,7 @@ env:
 jobs:
   noticiero:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - name: descargar el proyecto
         uses: actions/checkout@v5
@@ -56,6 +57,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: python -u video.py
       - name: guardar el noticiero
@@ -67,3 +69,9 @@ jobs:
             noticiero.mp3
             noticiero.mp4
             descripcion.txt
+      - name: guardar los clips verticales
+        uses: actions/upload-artifact@v5
+        with:
+          name: clips_verticales
+          path: clips/
+          if-no-files-found: ignore
