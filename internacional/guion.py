@@ -34,9 +34,27 @@ TECNOLOGIA = TEMA + "TECHNOLOGY?" + MUNDO[1:]
 # Solo noticias publicadas en las ultimas 24 horas
 LIMITE = time.time() - 24 * 3600
 
+# Algunos medios republican crónicas viejas con fecha de hoy: se conocen por la fecha del enlace o por el título
+REPASO = re.compile(r"\b(efem[ée]rides|un d[íi]a como hoy|hor[óo]scopo|resumen del a[ñn]o|lo mejor del a[ñn]o|balance 20\d\d|"
+                    r"sorteo|loter[íi]as?|recetas?|recipes?|a \d+ a[ñn]os de)\b", re.I)
+
+
+def es_repaso(entrada, dias=1):
+    if REPASO.search(entrada.get("title", "")):
+        return True
+    enlace = re.search(r"/(20\d\d)[/-](\d{1,2})[/-](\d{1,2})(?:/|-|$)", entrada.get("link", ""))
+    if not enlace:
+        return False
+    try:
+        dia = calendar.timegm((int(enlace[1]), int(enlace[2]), int(enlace[3]), 0, 0, 0))
+        return 1 <= int(enlace[2]) <= 12 and time.time() - dia > (dias + 2) * 24 * 3600
+    except (ValueError, OverflowError):
+        return False
+
+
 def es_reciente(entrada, dias=1):
     fecha = entrada.get("published_parsed") or entrada.get("updated_parsed")
-    return bool(fecha) and calendar.timegm(fecha) >= LIMITE - (dias - 1) * 24 * 3600
+    return bool(fecha) and not es_repaso(entrada, dias) and calendar.timegm(fecha) >= LIMITE - (dias - 1) * 24 * 3600
 
 # Lo ideal son noticias de máximo 6 horas; el tope es 12. Las de 12 a 24 horas solo entran
 # si son de mucho despliegue (salen en varias partes) o si no hay nada más de ese tema
@@ -81,14 +99,13 @@ FUENTES = [
         ("BBC Mundo", "https://feeds.bbci.co.uk/mundo/rss.xml"), ("DW", "https://rss.dw.com/xml/rss-sp-all"),
         ("Noticias ONU", "https://news.un.org/feed/subscribe/es/news/all/rss.xml"),
         ("France 24", "https://www.france24.com/es/rss"), ("RFI", "https://www.rfi.fr/es/rss"),
-        ("The Guardian", "https://www.theguardian.com/world/rss"),
+        ("BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml"), ("The Washington Post", "https://feeds.washingtonpost.com/rss/world"),
         ("The New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/World.xml"),
         ("NPR", "https://feeds.npr.org/1004/rss.xml"), ("Le Monde", "https://www.lemonde.fr/international/rss_full.xml"),
         ("CBC", "https://www.cbc.ca/webfeed/rss/rss-world"), ("Euronews", "https://es.euronews.com/rss"),
-        ("CNN en Español", "https://cnnespanol.cnn.com/feed/"), ("Swissinfo", "https://www.swissinfo.ch/spa/rss/")]),
+        ("Tagesschau (Alemania)", "https://www.tagesschau.de/ausland/index~rss2.xml"), ("ANSA (Italia)", "https://www.ansa.it/sito/notizie/mondo/mondo_rss.xml"), ("RTS (Suiza)", "https://www.rts.ch/info/monde/?format=rss/news"), ("PBS", "https://www.pbs.org/newshour/feeds/rss/world")]),
     ("ESPAÑA", 7, [
         ("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/internacional/portada"),
-        ("RTVE", "https://api2.rtve.es/rss/temas_noticias.xml"),
         ("El Mundo", "https://e00-elmundo.uecdn.es/elmundo/rss/internacional.xml"),
         ("La Vanguardia", "https://www.lavanguardia.com/rss/internacional.xml"),
         ("ABC", "https://www.abc.es/rss/2.0/internacional/"),
@@ -99,34 +116,31 @@ FUENTES = [
         ("G1 (Brasil)", "https://g1.globo.com/rss/g1/mundo/"),
         ("La Nación (Argentina)", arc("lanacion.com.ar", "el-mundo")), ("Clarín (Argentina)", "https://www.clarin.com/rss/mundo/"),
         ("El Comercio (Perú)", "https://elcomercio.pe/arcio/rss/category/mundo/"), ("RPP (Perú)", "https://rpp.pe/rss"),
-        ("El Universo (Ecuador)", arc("eluniverso.com", "noticias/internacional")),
-        ("Primicias (Ecuador)", "https://www.primicias.ec/feed/"),
-        ("Los Tiempos (Bolivia)", "https://www.lostiempos.com/rss.xml"), ("La Razón (Bolivia)", "https://larazon.bo/feed/"),
-        ("El País (Uruguay)", arc("elpais.com.uy", "mundo")),
+        ("El Comercio (Ecuador)", "https://www.elcomercio.com/feed/"),
+        ("Opinión (Bolivia)", "https://www.opinion.com.bo/rss/"), ("La Razón (Bolivia)", "https://larazon.bo/feed/"),
+        ("la diaria (Uruguay)", "https://ladiaria.com.uy/feeds/articulos/"),
         ("El Observador (Uruguay)", "https://www.elobservador.com.uy/rss/pages/home.xml"),
         ("La Tercera (Chile)", arc("latercera.com", "mundo")),
-        ("BioBioChile", "https://www.biobiochile.cl/lista/categorias/internacional/feed"),
+        ("Cooperativa (Chile)", "https://www.cooperativa.cl/noticias/site/tax/port/all/rss_6___1.xml"),
         ("ABC Color (Paraguay)", arc("abc.com.py", "internacionales")),
-        ("Última Hora (Paraguay)", "https://www.ultimahora.com/rss/mundo.xml"),
-        ("Efecto Cocuyo (Venezuela)", "https://efectococuyo.com/feed/")]),
+        ("El Nacional (Venezuela)", "https://www.elnacional.com/feed/")]),
     ("MÉXICO, CENTROAMÉRICA Y EL CARIBE", 10, [
         ("El Universal (México)", arc("eluniversal.com.mx", "mundo")), ("La Jornada (México)", "https://www.jornada.com.mx/rss/mundo.xml"),
         ("Prensa Libre (Guatemala)", "https://www.prensalibre.com/feed/"), ("La Hora (Guatemala)", "https://lahora.gt/feed/"),
-        ("La Nación (Costa Rica)", arc("nacion.com", "el-mundo")), ("La Prensa (Panamá)", arc("prensa.com", "mundo")),
-        ("La Prensa Gráfica (El Salvador)", "https://www.laprensagrafica.com/rss/internacional.xml"),
-        ("El Heraldo (Honduras)", "https://www.elheraldo.hn/rss"), ("Confidencial (Nicaragua)", "https://confidencial.digital/feed/"),
+        ("La Nación (Costa Rica)", arc("nacion.com", "el-mundo")), ("14ymedio (Cuba)", "https://www.14ymedio.com/rss/"),
+        ("El Financiero (México)", "https://www.elfinanciero.com.mx/arc/outboundfeeds/rss/?outputType=xml"), ("Confidencial (Nicaragua)", "https://confidencial.digital/feed/"),
         ("Diario Libre (R. Dominicana)", "https://www.diariolibre.com/rss/mundo.xml")]),
-    # De Rusia, Irán e Irak, medios independientes y no los del gobierno
-    ("UCRANIA, RUSIA, IRÁN, IRAK Y ALEMANIA", 6, [
+    # De Rusia e Irán, medios independientes y no los del gobierno
+    ("UCRANIA, RUSIA E IRÁN", 6, [
         ("The Kyiv Independent (Ucrania)", "https://kyivindependent.com/news-archive/rss/"),
         ("Ukrainska Pravda (Ucrania)", "https://www.pravda.com.ua/eng/rss/"),
         ("Meduza (Rusia)", "https://meduza.io/rss/en/all"), ("The Moscow Times (Rusia)", "https://www.themoscowtimes.com/rss/news"),
-        ("IranWire (Irán)", "https://iranwire.com/en/feed/"), ("Rudaw (Irak)", "https://www.rudaw.net/english/rss"),
-        ("Der Spiegel (Alemania)", "https://www.spiegel.de/international/index.rss")]),
+        ("IranWire (Irán)", "https://iranwire.com/en/feed/")]),
     ("ASIA, ÁFRICA Y ORIENTE MEDIO", 8, [
         ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"), ("The Hindu (India)", "https://www.thehindu.com/news/international/feeder/default.rss"),
         ("The Japan Times", "https://www.japantimes.co.jp/feed/"), ("The Straits Times (Singapur)", "https://www.straitstimes.com/news/world/rss.xml"),
-        ("ABC (Australia)", "https://www.abc.net.au/news/feed/51120/rss.xml"), ("Mail & Guardian (Sudáfrica)", "https://mg.co.za/feed/"),
+        ("ABC (Australia)", "https://www.abc.net.au/news/feed/51120/rss.xml"), ("Daily Maverick (Sudáfrica)", "https://www.dailymaverick.co.za/dmrss/"), ("Yonhap (Corea del Sur)", "https://en.yna.co.kr/RSS/news.xml"),
+        ("Hong Kong Free Press", "https://hongkongfp.com/feed/"), ("China Digital Times", "https://chinadigitaltimes.net/feed/"),
         ("Africanews", "https://www.africanews.com/feed/rss"), ("South China Morning Post", "https://www.scmp.com/rss/91/feed")]),
     ("ECONOMÍA MUNDIAL", 6, [("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/economia/portada"),
                              ("El Mundo", "https://e00-elmundo.uecdn.es/elmundo/rss/economia.xml"),
@@ -134,15 +148,13 @@ FUENTES = [
                              ("DW", "https://rss.dw.com/xml/rss-sp-eco"),
                              ("La República", "https://www.larepublica.co/rss")]),
     ("DEPORTES INTERNACIONALES", 12, [("BBC", "https://feeds.bbci.co.uk/sport/rss.xml"),
-                                      ("The Guardian", "https://www.theguardian.com/football/rss"),
                                       ("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/"
                                                   "deportes/portada"),
-                                      ("Marca", "https://e00-marca.uecdn.es/rss/futbol/futbol-internacional.xml"),
                                       ("Mundo Deportivo", "https://www.mundodeportivo.com/rss/futbol.xml"),
                                       ("AS", "https://feeds.as.com/mrss-s/pages/as/site/as.com/portada/"),
                                       ("Infobae", arc("infobae.com", "deportes")),
                                       ("El Tiempo", ELTIEMPO + "deportes.xml")]),
-    ("MEDICINA Y SALUD", 6, [("OMS", "https://www.who.int/rss-feeds/news-english.xml"),
+    ("MEDICINA Y SALUD", 6, [
                              ("BBC", "https://feeds.bbci.co.uk/news/health/rss.xml"), ("Infobae", arc("infobae.com", "salud")), ("Semana", arc("semana.com", "salud")),
                              ("El Mundo", "https://e00-elmundo.uecdn.es/elmundosalud/rss/portada.xml"),
                              ("El Tiempo", ELTIEMPO + "salud.xml")]),
@@ -299,6 +311,13 @@ Sigue de inmediato con 3 titulares, cada uno en una sola frase de 5 a 10 palabra
 punto, con el dato más fuerte, para que den ganas de quedarse. Esos 3 titulares son de noticias que
 se cuentan después: el primer titular es SIEMPRE el de la noticia central. El párrafo termina con el tercer titular. No cuentes ni adelantes ninguna
 noticia antes de los titulares. No uses ningún otro saludo ni digas otra parte del día distinta.
+
+ANTES DE ESCRIBIR, REVISA QUE CADA NOTICIA SEA DE HOY: hoy es {fecha_hoy}. Algunos medios vuelven a publicar crónicas viejas,
+aniversarios, "un día como hoy", resúmenes del año o repasos históricos: esos NO son noticia, no los uses. Si lo que cuenta el
+texto ya pasó hace semanas o meses, descártalo aunque diga "hace 2 horas", y escoge otra. Por ejemplo, la Copa del Mundo de 2026
+se jugó en junio y julio: nada de ella se cuenta como si fuera de hoy.
+En deportes, no confundas el estadio o la ciudad con el rival: di el nombre del equipo contrario solo si está en el material.
+Cada uno de los 3 titulares del saludo TIENE que contarse después en su propio párrafo. Si no la vas a contar, no la anuncies.
 
 CÓMO SE CUENTA CADA NOTICIA:
 - El gancho va dentro de la misma noticia: arranca con su dato más fuerte, no con "según el medio

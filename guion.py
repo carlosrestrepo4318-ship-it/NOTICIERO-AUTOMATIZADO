@@ -30,9 +30,27 @@ CIENCIA = TEMA + "SCIENCE?" + COLOMBIA[1:]
 # Solo noticias publicadas en las ultimas 24 horas
 LIMITE = time.time() - 24 * 3600
 
+# Algunos medios republican crónicas viejas con fecha de hoy: se conocen por la fecha del enlace o por el título
+REPASO = re.compile(r"\b(efem[ée]rides|un d[íi]a como hoy|hor[óo]scopo|resumen del a[ñn]o|lo mejor del a[ñn]o|balance 20\d\d|"
+                    r"sorteo|loter[íi]as?|recetas?|recipes?|a \d+ a[ñn]os de)\b", re.I)
+
+
+def es_repaso(entrada, dias=1):
+    if REPASO.search(entrada.get("title", "")):
+        return True
+    enlace = re.search(r"/(20\d\d)[/-](\d{1,2})[/-](\d{1,2})(?:/|-|$)", entrada.get("link", ""))
+    if not enlace:
+        return False
+    try:
+        dia = calendar.timegm((int(enlace[1]), int(enlace[2]), int(enlace[3]), 0, 0, 0))
+        return 1 <= int(enlace[2]) <= 12 and time.time() - dia > (dias + 2) * 24 * 3600
+    except (ValueError, OverflowError):
+        return False
+
+
 def es_reciente(entrada, dias=1):
     fecha = entrada.get("published_parsed") or entrada.get("updated_parsed")
-    return bool(fecha) and calendar.timegm(fecha) >= LIMITE - (dias - 1) * 24 * 3600
+    return bool(fecha) and not es_repaso(entrada, dias) and calendar.timegm(fecha) >= LIMITE - (dias - 1) * 24 * 3600
 
 # Lo ideal son noticias de máximo 6 horas; el tope es 12. Las de 12 a 24 horas solo entran
 # si son de mucho despliegue (salen en varias partes) o si no hay nada más de ese tema
@@ -243,6 +261,13 @@ Sigue de inmediato con 3 titulares, cada uno en una sola frase de 5 a 10 palabra
 punto, con el dato más fuerte, para que den ganas de quedarse. Esos 3 titulares son de noticias que
 se cuentan después: el primer titular es SIEMPRE el de la noticia central. El párrafo termina con el tercer titular. No cuentes ni adelantes ninguna
 noticia antes de los titulares. No uses ningún otro saludo ni digas otra parte del día distinta.
+
+ANTES DE ESCRIBIR, REVISA QUE CADA NOTICIA SEA DE HOY: hoy es {fecha_hoy}. Algunos medios vuelven a publicar crónicas viejas,
+aniversarios, "un día como hoy", resúmenes del año o repasos históricos: esos NO son noticia, no los uses. Si lo que cuenta el
+texto ya pasó hace semanas o meses, descártalo aunque diga "hace 2 horas", y escoge otra. Por ejemplo, la Copa del Mundo de 2026
+se jugó en junio y julio: nada de ella se cuenta como si fuera de hoy.
+En deportes, no confundas el estadio o la ciudad con el rival: di el nombre del equipo contrario solo si está en el material.
+Cada uno de los 3 titulares del saludo TIENE que contarse después en su propio párrafo. Si no la vas a contar, no la anuncies.
 
 CÓMO SE CUENTA CADA NOTICIA:
 - El gancho va dentro de la misma noticia: arranca con su dato más fuerte, no con "según el medio
