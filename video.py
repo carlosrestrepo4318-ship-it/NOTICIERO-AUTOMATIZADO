@@ -270,8 +270,9 @@ personas o vehículos en acción y el país, como "colombian army soldiers with 
 persona conocida, que se le vea la cara y va su nombre en "archivo"; nunca fuego, humo ni
 paisajes solos, "archivo": búsqueda en español para Wikimedia Commons con nombre propio, como "Ejército Nacional de Colombia
 soldados", "stock": 2 palabras en inglés, "lugar": dónde pasó en máximo 3 palabras, como "SEGOVIA, ANTIOQUIA"}.
-"gancho": solo para el saludo: piensa como director de noticias: frase de 3 a 6 palabras que diga QUÉ pasó y A QUIÉN (el lugar va aparte), para la miniatura, que
-haga que la gente quiera abrir el video, sobre la NOTICIA CENTRAL (la que va justo antes de la económica), que dé curiosidad y sea verdad, sin exagerar ("DRONES ATACAN A MILITARES", "TRES SOLDADOS HERIDOS").
+"gancho": para CADA noticia: piensa como director de noticias: frase COMPLETA de 3 a 7 palabras, con verbo, que se entienda sola y diga QUÉ pasó y A QUIÉN (el lugar va
+aparte; mal: "CATHERINE POLLARD A LA SECRETARÍA"; bien: "UNA MUJER DIRIGIRÁ LA ONU"), para la miniatura, que
+haga que la gente quiera abrir el video, que dé curiosidad y sea verdad, sin exagerar ("DRONES ATACAN A MILITARES", "TRES SOLDADOS HERIDOS").
 "titulares": solo para el saludo, la lista de los titulares que anuncia, en orden, de máximo 8 palabras cada uno.
 "personas": TODAS las personas que nombra el párrafo con nombre y apellido (o nombre artístico), en orden. Cada una es
 {"nombre": tal como está escrito, "cargo": su cargo u oficio en máximo 6 palabras según el texto,
@@ -1261,6 +1262,9 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             # El animal o el objeto del que trata la noticia sirve aunque la foto no diga de qué país es
             es_protagonista = parte.get("protagonista") and validos[i].get("origen") == 0 and len(escenas) > 0 and \
                 float(parecido[fila, 0]) >= SIRVEN_MINIMO and float(parecido[fila, 0]) > float(m)
+            if parte.get("sin_pais"):
+                k_o = validos[i].get("origen")
+                es_protagonista = k_o is not None and k_o < len(escenas) and float(parecido[fila, k_o]) >= SIRVEN_MINIMO
             if bool(es_lugar[fila]) and not es_protagonista and not es_del_lugar(validos[i], parte):
                 ajenas += 1
                 continue
@@ -1543,6 +1547,19 @@ def foto_de_wikidata(nombre, pista):
         return []
 
 
+# Lo que se muestra de cada tema cuando no hay fotos del hecho: (lo que se ve, búsqueda)
+GENERALES = {
+    "salud": (("doctors and nurses working in a hospital", "doctors hospital"), ("scientist with a microscope in a medical laboratory", "laboratory microscope"),
+              ("medical test tubes and samples in a laboratory", "medical laboratory"), ("a hospital hallway or patient room", "hospital room")),
+    "economia": (("a person paying with a credit card", "credit card payment"), ("banknotes and coins being counted", "money counting"),
+                 ("people working in a bank office", "bank office"), ("a financial chart on a screen", "stock market chart")),
+    "ciencia": (("scientists working in a laboratory", "scientists laboratory"), ("a telescope or astronomical observatory", "observatory telescope"),
+                ("a researcher taking samples in nature", "researcher field work")),
+    "tecnologia": (("computer servers in a data center", "data center servers"), ("a person using a smartphone", "smartphone hands"),
+                   ("electronic circuit board close-up", "circuit board"), ("programmers working with computers", "programmer computer")),
+}
+
+
 def material_de_parte(parte, segundos=30):
     if parte.get("protagonista"):
         print("Protagonista que se tiene que ver:", parte["escenas"][0])
@@ -1585,6 +1602,15 @@ def material_de_parte(parte, segundos=30):
         print("Pocas imágenes: busco más")
         mas = buscar_fotos(parte["escenas"], vistos, 3, ("video", "foto"))
         aprobados += revisar_fotos(parte, mas)
+    generales = GENERALES.get(seccion_de(parte))
+    if len(aprobados) < 4 and generales and not parte.get("palabra"):
+        # Quedó casi sin imágenes: fotos reales del tema, que no dicen ser de ningún sitio (un laboratorio, un banco, billetes)
+        lista = [{**x, "origen": e} for e, (_, stock) in enumerate(generales) for x in buscar_fotos([stock], vistos, 3, ("video", "foto", "pexels"))]
+        ficha = {**parte, "escenas": [v for v, _ in generales], "palabras": [""] * len(generales), "archivo": [""] * len(generales),
+                 "busquedas": [b for _, b in generales], "protagonista": False, "sin_pais": True}
+        nuevas = revisar_fotos(ficha, lista)[:6]
+        print(f"   Casi sin fotos: agrego {len(nuevas)} del tema")
+        aprobados += [{**x, "escena": None} for x in nuevas]
     time.sleep(3)
     return aprobados
 
@@ -3216,7 +3242,16 @@ def hacer_miniatura(partes, registros, fecha):
         central = next((n for n, x in enumerate(partes) if x.get("central")), 1)
         cual = central
         # La foto, el lugar y el mapa tienen que ser de la misma noticia que dice el gancho
-        del_gancho = noticia_del_titular(str(saludo.get("gancho") or ""), partes, set())
+        propio = str(partes[cual].get("gancho") or "").strip(' ."¡!')
+        if partes[cual].get("central"):
+            # El gancho es el de la noticia central; si vino incompleto, su titular, que ya se revisó
+            mal = len(propio.split()) < 3 or len(propio) > 60 or re.search(r"\b(?:de|la|el|a|en|por|con|del|al|los|las|y|que)$", propio.lower())
+            if noticia_del_titular(str(saludo.get("gancho") or ""), partes, set()) != cual:
+                e = partes[cual]
+                saludo = {**saludo, "miniatura": {"ver": e["escenas"][0], "archivo": e["archivo"][0], "stock": e["busquedas"][0]} if e["escenas"] else {}}
+            saludo = {**saludo, "gancho": partes[cual]["titulo"] if mal else propio}
+            print("Miniatura con la noticia central:", saludo["gancho"])
+        del_gancho = None if partes[cual].get("central") else noticia_del_titular(str(saludo.get("gancho") or ""), partes, set())
         if del_gancho and del_gancho != cual:
             print("Miniatura: el gancho habla de otra noticia, uso esa:", partes[del_gancho]["titulo"])
             cual = del_gancho
