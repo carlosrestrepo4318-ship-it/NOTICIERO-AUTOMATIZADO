@@ -56,9 +56,8 @@ def es_reciente(entrada, dias=1):
     fecha = entrada.get("published_parsed") or entrada.get("updated_parsed")
     return bool(fecha) and not es_repaso(entrada, dias) and calendar.timegm(fecha) >= LIMITE - (dias - 1) * 24 * 3600
 
-# Lo ideal son noticias de máximo 6 horas; el tope es 12. Las de 12 a 24 horas solo entran
-# si son de mucho despliegue (salen en varias partes) o si no hay nada más de ese tema
-HORAS_IDEAL, HORAS_TOPE = 6, 12
+# Primero las de 3 horas o menos, luego las de 6; el tope es 12. Las de más de 12 solo entran si a un tema le falta material
+HORAS_FRESCAS, HORAS_IDEAL, HORAS_TOPE = 3, 6, 12
 
 
 def horas(entrada):
@@ -240,14 +239,15 @@ def noticias_con_contexto():
                     vistos.add(lista[puesto][1].title)
                     mezcla.append(lista[puesto])
         ideales = [x for x in mezcla if horas(x[1]) <= HORAS_IDEAL]
+        ideales.sort(key=lambda x: horas(x[1]) > HORAS_FRESCAS)
+        frescas = sum(horas(x[1]) <= HORAS_FRESCAS for x in ideales)
         buenas = [x for x in mezcla if HORAS_IDEAL < horas(x[1]) <= HORAS_TOPE]
         viejas = sorted((x for x in mezcla if horas(x[1]) > HORAS_TOPE), key=lambda x: horas(x[1]))
-        grandes = [x for x in viejas if mucho_despliegue(x[1], todos)][:2]
-        elegidas = (ideales + buenas)[:cantidad - len(grandes)] + grandes
+        elegidas = (ideales + buenas)[:cantidad]
         faltan = MINIMO.get(nombre, 1) - len(elegidas)
         if faltan > 0:
-            elegidas += [x for x in viejas if x not in grandes][:faltan]
-        print(f"{nombre}: {len(ideales)} de menos de 6 h, {len(buenas)} de 6 a 12 h, "
+            elegidas += sorted(viejas, key=lambda x: not mucho_despliegue(x[1], todos))[:faltan]
+        print(f"{nombre}: {frescas} de menos de 3 h, {len(ideales) - frescas} de 3 a 6 h, {len(buenas)} de 6 a 12 h, "
               f"{len(viejas)} más viejas; uso {len(elegidas)}")
         noticias = []
         with ThreadPoolExecutor(8) as grupo:
@@ -329,8 +329,8 @@ CÓMO SE CUENTA CADA NOTICIA:
 - El gancho siempre es verdad: nada de exagerar, alarmar ni opinar. Con muertos, heridos o
   tragedias, tono sobrio.
 
-QUÉ TAN RECIENTES: junto a cada noticia dice hace cuántas horas salió. Prefiere las de 6 horas o
-menos, siempre que sean importantes. Usa hasta de 12 horas. Una de más de 12 horas solo va si es de
+QUÉ TAN RECIENTES: junto a cada noticia dice hace cuántas horas salió. Prefiere las de 3 horas o
+menos, y después las de 6 o menos, siempre que sean importantes. Usa hasta de 12 horas. Una de más de 12 horas solo va si es de
 mucho despliegue o si no hay otra de ese tema (la de ciencia puede ser de hace unos días), y entonces cuenta lo último que se sabe. Entre una
 muy nueva pero menor y una importante de pocas horas más, gana la importante.
 No digas en el guion hace cuántas horas salió la noticia.
