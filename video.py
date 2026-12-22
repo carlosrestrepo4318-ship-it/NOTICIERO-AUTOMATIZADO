@@ -3782,12 +3782,15 @@ def guardar_descripcion(partes, fecha):
 # El búho del comienzo (2 segundos, cuando los ojos enfocan) y el del final van como dos tomas más del noticiero:
 # así no hay que volver a armar el video y no se puede congelar. Para apagarlos: False
 PONER_BUHOS = True
+BUHO_DEL_COMIENZO = False      # Carlos lo quitó el 22 de diciembre; el del final se queda
 
 
 def entrada_y_cierre(tomas, audios):
     # (archivo, desde, cuánto dura)
     listas = {}
     for nombre, desde, largo in (("intro", 1.0, 2.0), ("cierre", 0.0, 3.0)):
+        if nombre == "intro" and not BUHO_DEL_COMIENZO:
+            continue
         try:
             largo = min(largo, duracion(f"{nombre}.mp4") - desde - 0.05)
             cuadros = int(largo * FPS)
