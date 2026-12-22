@@ -1,7 +1,7 @@
 name: noticiero internacional
 
 # Sale solo a las 4 de la mañana de Colombia. Empieza a las 3:27 porque armarlo tarda alrededor de media hora.
-# Usa su propia clave de voz (GEMINI_API_KEY_INTERNACIONAL): si no está puesta, no hace nada y no gasta la del nacional.
+# Usa su propia clave de voz (quedó guardada como GEMINI_API_KEY_INTERNACINAL, sin la O): si no está puesta, no hace nada y no gasta la del nacional.
 on:
   schedule:
     - cron: "27 8 * * *"
@@ -27,7 +27,7 @@ jobs:
       - name: revisar que esté la clave del internacional
         id: clave
         env:
-          CLAVE: ${{ secrets.GEMINI_API_KEY_INTERNACIONAL }}
+          CLAVE: ${{ secrets.GEMINI_API_KEY_INTERNACIONAL || secrets.GEMINI_API_KEY_INTERNACINAL || secrets.GEMINI_API_KEI_INTERNACINAL || secrets.GEMINI_API_KEI_INTERNACIONAL }}
           GH_TOKEN: ${{ github.token }}
         run: |
           # Si el de hoy ya salió bien (por ejemplo, lanzado a mano), el automático no lo repite
@@ -66,16 +66,16 @@ jobs:
           sudo apt-get install -y ffmpeg
       - name: escribir el guion
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY_INTERNACIONAL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY_INTERNACIONAL || secrets.GEMINI_API_KEY_INTERNACINAL || secrets.GEMINI_API_KEI_INTERNACINAL || secrets.GEMINI_API_KEI_INTERNACIONAL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: python internacional/guion.py
       - name: crear la voz
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY_INTERNACIONAL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY_INTERNACIONAL || secrets.GEMINI_API_KEY_INTERNACINAL || secrets.GEMINI_API_KEI_INTERNACINAL || secrets.GEMINI_API_KEI_INTERNACIONAL }}
         run: python internacional/voz.py
       - name: armar el video
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY_INTERNACIONAL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY_INTERNACIONAL || secrets.GEMINI_API_KEY_INTERNACINAL || secrets.GEMINI_API_KEI_INTERNACINAL || secrets.GEMINI_API_KEI_INTERNACIONAL }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
