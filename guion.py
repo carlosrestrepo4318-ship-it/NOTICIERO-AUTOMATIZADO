@@ -63,16 +63,44 @@ lista_otros = "\n".join([
 # ---------- Contexto: además del titular se lee de qué trata cada noticia ----------
 NAVEGADOR = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) NoticieroAutomatizado/2.0"}
 ELTIEMPO = "https://www.eltiempo.com/rss/"
+
+
+def arc(sitio, seccion):
+    return f"https://www.{sitio}/arc/outboundfeeds/rss/category/{seccion}/?outputType=xml"
+
+
+# Si una dirección no responde, simplemente no se usa. Entre más medios, menos se repiten
 FUENTES = [
-    ("NACIONALES", 8, [("El Tiempo", ELTIEMPO + "colombia.xml"), ("El Tiempo", ELTIEMPO + "politica.xml"),
-                       ("El Tiempo", ELTIEMPO + "justicia.xml"), ("El Tiempo", ELTIEMPO + "economia.xml")]),
-    ("INTERNACIONALES", 6, [("El Tiempo", ELTIEMPO + "mundo.xml"),
-                            ("BBC Mundo", "https://feeds.bbci.co.uk/mundo/rss.xml"),
-                            ("DW", "https://rss.dw.com/xml/rss-sp-all")]),
-    ("DEPORTES (nacional e internacional)", 9, [("El Tiempo", ELTIEMPO + "deportes.xml")]),
-    ("SALUD", 3, [("El Tiempo", ELTIEMPO + "salud.xml")]),
-    ("TECNOLOGÍA", 3, [("El Tiempo", ELTIEMPO + "tecnosfera.xml")]),
-    ("FARÁNDULA", 3, [("El Tiempo", ELTIEMPO + "cultura.xml")]),
+    ("NACIONALES", 14, [("El Tiempo", ELTIEMPO + "colombia.xml"), ("Infobae", arc("infobae.com", "colombia")),
+                        ("Semana", arc("semana.com", "nacion")), ("El Espectador", arc("elespectador.com", "colombia")),
+                        ("Caracol Radio", "https://caracol.com.co/arc/outboundfeeds/rss/category/nacional/?outputType=xml"),
+                        ("W Radio", arc("wradio.com.co", "noticias/nacional")),
+                        ("El País de Cali", arc("elpais.com.co", "colombia")),
+                        ("El Heraldo", arc("elheraldo.co", "colombia")),
+                        ("La República", "https://www.larepublica.co/rss"),
+                        ("El Tiempo", ELTIEMPO + "politica.xml"), ("El Tiempo", ELTIEMPO + "justicia.xml"),
+                        ("El Tiempo", ELTIEMPO + "economia.xml")]),
+    ("INTERNACIONALES", 11, [("BBC Mundo", "https://feeds.bbci.co.uk/mundo/rss.xml"),
+                             ("DW", "https://rss.dw.com/xml/rss-sp-all"),
+                             ("Noticias ONU", "https://news.un.org/feed/subscribe/es/news/all/rss.xml"),
+                             ("Euronews", "https://es.euronews.com/rss"),
+                             ("CNN en Español", "https://cnnespanol.cnn.com/feed/"),
+                             ("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/"
+                                         "internacional/portada"),
+                             ("El Tiempo", ELTIEMPO + "mundo.xml")]),
+    ("DEPORTES (nacional e internacional)", 10, [("El Tiempo", ELTIEMPO + "deportes.xml"),
+                                                 ("Infobae", arc("infobae.com", "deportes")),
+                                                 ("Semana", arc("semana.com", "deportes")),
+                                                 ("El Espectador", arc("elespectador.com", "deportes")),
+                                                 ("Caracol Radio", "https://caracol.com.co/arc/outboundfeeds/rss/"
+                                                                   "category/deportes/?outputType=xml")]),
+    ("SALUD", 4, [("Infobae", arc("infobae.com", "salud")), ("Semana", arc("semana.com", "salud")),
+                  ("El Espectador", arc("elespectador.com", "salud")), ("El Tiempo", ELTIEMPO + "salud.xml")]),
+    ("TECNOLOGÍA", 4, [("Xataka", "https://www.xataka.com/index.xml"), ("Hipertextual", "https://hipertextual.com/feed"),
+                       ("Infobae", arc("infobae.com", "tecno")), ("El Tiempo", ELTIEMPO + "tecnosfera.xml")]),
+    ("FARÁNDULA", 4, [("Infobae", arc("infobae.com", "entretenimiento")), ("Semana", arc("semana.com", "gente")),
+                      ("El Espectador", arc("elespectador.com", "entretenimiento")),
+                      ("El Tiempo", ELTIEMPO + "cultura.xml")]),
 ]
 
 
@@ -116,7 +144,7 @@ def mucho_despliegue(entrada, todos):
     return sum(len(propias & palabras_clave(t)) >= 3 for t in todos if t != entrada.title) >= 2
 
 
-MINIMO = {"NACIONALES": 4, "INTERNACIONALES": 4, "DEPORTES (nacional e internacional)": 4}
+MINIMO = {"NACIONALES": 6, "INTERNACIONALES": 5, "DEPORTES (nacional e internacional)": 4}
 
 
 def noticias_con_contexto():
@@ -150,11 +178,14 @@ def noticias_con_contexto():
         noticias = []
         for medio, e in elegidas:
             resumen = sin_etiquetas(e.get("summary", ""))
-            noticias.append((sin_etiquetas(e.title), f"{medio}, hace {horas(e):.0f} horas", (resumen + " " + texto_de_la_noticia(e.get("link", ""))).strip()))
+            noticias.append((sin_etiquetas(e.title), f"{medio}, hace {horas(e):.0f} horas",
+                             (resumen + " " + texto_de_la_noticia(e.get("link", ""))).strip()))
+            ENLACES[sin_etiquetas(e.title)] = (medio, e.get("link", ""))
         secciones.append((nombre, noticias))
     return secciones
 
 
+ENLACES = {}
 CONTEXTO = noticias_con_contexto()
 
 
@@ -188,27 +219,25 @@ DESPEDIDA = "Gracias por acompañarnos. Esto fue todo por hoy. Hasta mañana."
 def hacer_prompt(letras):
     return f"""Eres el director de noticias de Búho Noticias, un noticiero colombiano serio. Decides qué
 va, en qué orden se cuenta cada cosa y cómo se mantiene pendiente a la audiencia hasta el final.
-Con el material de abajo escribe un guion para leer en voz alta de unos 6 a 7 minutos (entre 850 y 1000 palabras), en español.
+Con el material de abajo escribe un guion para leer en voz alta de unos 6 a 7 minutos (entre 780 y 900 palabras), en español.
 Hoy es {fecha_hoy}.
 
-COMIENZO CON GANCHO: el primer párrafo es el saludo con los titulares, y empieza exactamente con
-"{saludo}". Sigue con una sola frase de gancho sobre la noticia más fuerte del día: el dato más
-impactante o la pregunta que todos se hacen. Después va "Bienvenidos a Búho Noticias. Hoy es
-{fecha_hoy}. Estos son los titulares." y luego 3 titulares, cada uno en una sola frase de máximo
-12 palabras terminada en punto, que den ganas de quedarse a oír la historia. Esos 3 titulares son
-de noticias que se cuentan después, y al menos uno es de las últimas (deportes, salud, tecnología
-o farándula). El párrafo termina con el tercer titular, sin agregar nada más. No uses ningún otro
-saludo ni digas otra parte del día distinta.
+COMIENZO: el primer párrafo es el saludo con los titulares, y empieza exactamente con
+"{saludo}. Bienvenidos a Búho Noticias. Hoy es {fecha_hoy}. Estos son los titulares."
+Sigue de inmediato con 3 titulares, cada uno en una sola frase de máximo 12 palabras terminada en
+punto, con el dato más fuerte, para que den ganas de quedarse. Esos 3 titulares son de noticias que
+se cuentan después. El párrafo termina con el tercer titular. No cuentes ni adelantes ninguna
+noticia antes de los titulares. No uses ningún otro saludo ni digas otra parte del día distinta.
 
-MANTENER LA AUDIENCIA:
-- Cada noticia arranca con su dato más fuerte, no con "según el medio tal" ni con antecedentes.
+CÓMO SE CUENTA CADA NOTICIA:
+- El gancho va dentro de la misma noticia: arranca con su dato más fuerte, no con "según el medio
+  tal" ni con antecedentes.
 - Explica por qué le importa a la gente en su vida diaria, si el material lo permite.
-- Al final de las noticias 2, 4 y 6 agrega una frase corta que anuncie algo que viene más adelante,
-  concreta y distinta cada vez, por ejemplo "Y en unos minutos, la decisión que cambia el fútbol
-  colombiano". Va en el mismo párrafo.
-- Varía la forma de empezar y de pasar de una noticia a otra.
-- El gancho siempre es verdad: nada de exagerar, alarmar, prometer algo que no se cuenta ni opinar.
-  Con muertos, heridos o tragedias, tono sobrio y sin suspenso.
+- Cada párrafo habla SOLO de su noticia. Está prohibido anunciar la noticia siguiente u otra que
+  viene después: nada de "y más adelante", "en instantes", "a continuación" o "ya regresamos".
+- Varía la forma de empezar de una noticia a otra.
+- El gancho siempre es verdad: nada de exagerar, alarmar ni opinar. Con muertos, heridos o
+  tragedias, tono sobrio.
 
 QUÉ TAN RECIENTES: junto a cada noticia dice hace cuántas horas salió. Prefiere las de 6 horas o
 menos, siempre que sean importantes. Usa hasta de 12 horas. Una de más de 12 horas solo va si es de
@@ -216,22 +245,26 @@ mucho despliegue o si no hay otra de ese tema, y entonces cuenta lo último que 
 muy nueva pero menor y una importante de pocas horas más, gana la importante.
 No digas en el guion hace cuántas horas salió la noticia.
 
-NOTICIAS: son 9 en total, ni una menos ni una más, y bien contadas. Escoge las más importantes
+NOTICIAS: son 12 en total, ni una menos ni una más, y bien contadas. Escoge las más importantes
 en cada tema, exactamente en este orden:
-1 y 2: dos nacionales (de Colombia).
-3 y 4: dos internacionales.
-5: una de deporte nacional (deportistas o equipos colombianos).
-6: una de deporte internacional.
-7: una de salud.
-8: una de tecnología.
-9: una de farándula (artistas, música, cine, televisión o cultura).
+1 a 4: cuatro nacionales (de Colombia).
+5 a 7: tres internacionales.
+8: una de deporte nacional (deportistas o equipos colombianos).
+9: una de deporte internacional.
+10: una de salud.
+11: una de tecnología.
+12: una de farándula (artistas, música, cine, televisión o cultura).
 Una noticia que sale en varios medios suele ser más importante.
-Cada noticia va en su propio párrafo, de 5 a 6 frases cortas (unas 90 palabras), y cuenta:
-qué pasó, dónde y cuándo, quiénes participan, por qué pasó o qué venía de antes, y qué
-sigue o a quién afecta.
+Cada noticia va en su propio párrafo, de 3 a 4 frases cortas: entre 55 y 65 palabras, y nunca más
+de 75. Corta pero explicada: qué pasó y dónde, por qué pasó o qué venía de antes, y a quién afecta
+o qué sigue. Deja por fuera los datos que no ayudan a entenderla.
 Prefiere las noticias que traen detalles. Si de una noticia importante solo hay titular,
 cuéntala en una o dos frases y no la rellenes.
-Escribe con tus propias palabras; no copies frases del material. Menciona el medio que dio la noticia.
+Escribe con tus propias palabras; no copies frases del material.
+NUNCA nombres el medio del que sale la noticia: nada de "según El Tiempo" ni "informó tal medio"; las
+fuentes van aparte, en un texto escrito. Sí di quién lo dijo cuando es una autoridad, una entidad o un
+testigo, sobre todo si es una acusación o una cifra.
+Reparte las noticias entre medios distintos: ojalá no más de 3 del mismo medio.
 No inventes datos, cifras, causas ni consecuencias que no estén en el material.
 Cuando nombres a una persona, escribe su nombre y apellido completos tal como aparecen en el
 material, junto con su cargo; nunca la llames solo "el presidente" o "el ministro" si el
@@ -270,7 +303,7 @@ guion = None
 incompleto = ""
 modelos = [modelo, "gemini-flash-lite-latest", modelo, "gemini-pro-latest", "gemini-flash-lite-latest", modelo]
 sin_cupo = set()
-cortos, completo = 0, ""      # guiones completos pero con menos de 9 noticias
+cortos, completo = 0, ""      # guiones completos pero con menos de 12 noticias
 for intento, este_modelo in enumerate(modelos, 1):
     if este_modelo in sin_cupo:
         continue
@@ -288,12 +321,12 @@ for intento, este_modelo in enumerate(modelos, 1):
             texto = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
             parrafos = len([p for p in texto.split("\n") if p.strip()])
             if "Hasta mañana" in texto[-200:]:
-                # Saludo + 9 noticias + despedida = 11 párrafos
-                if parrafos >= 11 or cortos >= 2:
+                # Saludo + 12 noticias + despedida = 14 párrafos
+                if parrafos >= 14 or cortos >= 2:
                     guion = texto
                     break
                 cortos += 1
-                print(f"Intento {intento}: llegaron {parrafos - 2} noticias y son 9, pruebo otra vez")
+                print(f"Intento {intento}: llegaron {parrafos - 2} noticias y son 12, pruebo otra vez")
                 if len(texto) > len(completo):
                     completo = texto
                 time.sleep(10)
@@ -346,3 +379,16 @@ if guion is None:
 with open("guion.txt", "w", encoding="utf-8") as f:
     f.write(guion)
 print(guion)
+
+# Las fuentes de cada noticia se guardan aparte, para la descripción del video
+usadas = []
+for parrafo in [p for p in guion.split("\n") if p.strip()][1:-1]:
+    claves = palabras_clave(parrafo)
+    notas = [(len(claves & palabras_clave(titulo + " " + cuerpo[:1200])) + 2 * len(claves & palabras_clave(titulo)), titulo)
+             for _, noticias in CONTEXTO for titulo, _, cuerpo in noticias]
+    nota, titulo = max(notas, default=(0, ""))
+    if nota >= 6 and titulo not in [u["titulo"] for u in usadas]:
+        usadas.append({"titulo": titulo, "medio": ENLACES[titulo][0], "enlace": ENLACES[titulo][1]})
+with open("fuentes.json", "w", encoding="utf-8") as f:
+    json.dump(usadas, f, ensure_ascii=False)
+print("Fuentes usadas:", [u["medio"] for u in usadas])
