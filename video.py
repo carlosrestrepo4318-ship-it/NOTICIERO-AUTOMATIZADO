@@ -2134,29 +2134,6 @@ def con_credito(capa, credito, salida):
     return salida
 
 
-def ficha_sin_foto(nombre, cargo, salida):
-    # Para una persona sin foto de uso libre: una ficha con su nombre, en vez de poner a otra persona
-    img = Image.new("RGB", (ANCHO, ALTO), AZUL_NOCHE)
-    d = ImageDraw.Draw(img)
-    for y in range(ALTO):
-        t = y / ALTO
-        d.line([(0, y), (ANCHO, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip((38, 40, 48), AZUL_NOCHE)))
-    cx, cy = 960, 330
-    d.ellipse([cx - 170, cy - 170, cx + 170, cy + 170], fill=(24, 28, 36), outline=ROJO, width=7)
-    d.ellipse([cx - 58, cy - 105, cx + 58, cy + 11], fill=GRIS_CLARO)
-    d.pieslice([cx - 110, cy + 28, cx + 110, cy + 248], 180, 360, fill=GRIS_CLARO)
-    tam = 78
-    f1 = ImageFont.truetype(ruta_fuente("titular"), tam)
-    while d.textlength(nombre, font=f1) > 1600 and tam > 40:
-        tam -= 4
-        f1 = ImageFont.truetype(ruta_fuente("titular"), tam)
-    f2 = ImageFont.truetype(ruta_fuente("texto"), 40)
-    d.text((cx - d.textlength(nombre, font=f1) / 2, 545), nombre, font=f1, fill=BLANCO)
-    d.text((cx - d.textlength(cargo, font=f2) / 2, 650), cargo, font=f2, fill=GRIS_CLARO)
-    img.save(salida, quality=95)
-    return salida
-
-
 def imagen_bandera(codigo):
     # Banderas de dominio público (flagcdn.com)
     clave = ("bandera", codigo.lower())
@@ -2221,7 +2198,7 @@ sin_foto = []
 
 def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, largo):
     # Cada persona sale cuando la nombran, y el mapa cuando dicen el lugar
-    plan, vistas, fichas = {}, set(), 0
+    plan, vistas = {}, set()
     momentos = parte["momentos"] = {}      # en qué segundo de la noticia se nombra lo de cada toma
 
     def poner(momento, cosa):
@@ -2243,16 +2220,11 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
         if c.get("persona") and c["persona"] not in vistas and (c["tipo"], c["id"]) not in usados and len(plan) < cantidad - (cantidad > 3):
             vistas.add(c["persona"])
             poner(momento_de(c["persona"], parte, segundo, antes, inicio, largo), c)
-    # Personas nombradas que no tienen foto libre: ficha con su nombre (máximo 2 por noticia)
+    # Personas sin foto libre: nada de muñequitos con el nombre (Carlos los quitó el 22 de diciembre); sigue la imagen de la noticia
     for nombre, cargo in parte.get("cargos", {}).items():
-        if nombre not in vistas and nombre in parte["personajes"] and cargo and len(plan) < cantidad - (cantidad > 2):
-            print("Sin foto libre, va ficha con el nombre:", nombre)
-            poner(momento_de(nombre, parte, segundo, antes, inicio, largo),
-                  ficha_sin_foto(nombre, cargo, f"ficha_{indice:02d}_{fichas}.jpg"))
+        if nombre not in vistas and nombre in parte["personajes"]:
+            print("Sin foto libre, sigue la imagen de la noticia:", nombre)
             sin_foto.append(f"{nombre} ({cargo})")
-            fichas += 1
-            if fichas == 2:
-                break
     # De quién trata la noticia (está en el titular): se le pone una segunda foto si nadie más se nombra enseguida
     for quien in [x for x in vistas if palabras_de(x)[-1] in palabras_de(parte["titulo"])]:
         otra = next((c for c in aprobados if c.get("persona") == quien and (c["tipo"], c["id"]) not in usados
@@ -3954,17 +3926,15 @@ def principal():
             elif k in plan:
                 archivo = bajar(numero, plan[k])
                 if not archivo and plan[k].get("persona"):
-                    # Esa foto falló: otra de la MISMA persona; si no hay, la ficha con su nombre, nunca una imagen cualquiera
+                    # Esa foto falló: otra de la MISMA persona; si no hay, una de la noticia, sin el nombre de la persona
                     for c in [c for c in aprobados if c.get("persona") == plan[k]["persona"] and (c["tipo"], c["id"]) not in usados]:
                         archivo = bajar(numero, c)
                         if archivo:
                             plan[k] = c
                             break
-                    quien = plan[k]["persona"]
-                    if not archivo and parte["cargos"].get(quien):
-                        plan[k] = archivo = ficha_sin_foto(quien, parte["cargos"][quien], f"ficha_{indice:02d}_{numero}.jpg")
-                        print("Sin otra foto, va ficha con el nombre:", quien)
-                if archivo and isinstance(plan[k], dict):
+                    if not archivo:
+                        print("Sin otra foto, va una de la noticia:", plan.pop(k)["persona"])
+                if archivo and isinstance(plan.get(k), dict):
                     persona = plan[k].get("persona")
                     print(f"Toma {numero}: '{persona or parte['escenas'][plan[k]['escena']]}' cuando se nombra")
                     tipo, credito = plan[k]["tipo"], plan[k].get("credito", "")
