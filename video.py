@@ -296,11 +296,18 @@ Sé MUY estricto y concreto: equipos con su nombre ("Real Betis jugadores", "Boy
 ("Ejército Nacional de Colombia soldados"), nunca algo genérico cuando el párrafo da un nombre. Si habla de fútbol,
 en "stock" pon "soccer", nunca "football". Muestra también las ACCIONES: si habla de
 un ataque o incursión aérea, aviones militares; de un dron, un dron; de una captura, policías con capturados.
+Los VEHÍCULOS tienen que ser exactamente del tipo y del país que se dice, y eso va escrito en "ver" y en "archivo": buque
+mercante = "merchant cargo ship", buque de guerra = "navy warship", submarino, tren, avión comercial = "passenger airliner",
+avión militar = "military fighter aircraft"; si es ruso, "russian military aircraft" y "Russian Air Force aircraft"; si es
+estadounidense, "United States Air Force aircraft"; si es colombiano, "Fuerza Aérea Colombiana avión".
 Si hay heridos o muertos, muestra la atención: ambulancia, hospital, helicóptero
 de evacuación médica; nunca sangre, cuerpos, ni explosiones o fuego en lugar de las personas.
 "banderas": TODOS los países que nombra el párrafo distintos de Colombia, máximo 4, en orden (si dice "China, Irán y
 Corea del Norte", van los tres):
 {"codigo": código de dos letras, "palabra": la palabra exacta donde se nombra}. Si no hay, [].
+"frases": 4 frases cortísimas, de 4 a 8 palabras cada una, con lo más importante del párrafo, en el orden en que se dice,
+que se entiendan solas. Si el párrafo dice "Los disparos se desataron mientras las tropas adelantaban operaciones ofensivas
+de control territorial en ese resguardo indígena", la frase es "Los disparos se desataron en resguardo indígena".
 "lugar": si es un hecho que pasó en un sitio concreto, ese sitio para un mapa, del más pequeño al más grande, por ejemplo
 "Silvia, Cauca, Colombia" o "San Salvador, El Salvador"; si no hay sitio claro o es solo un país, "".
 Para el saludo y la despedida deja vacías las listas "personas", "escenas" y "banderas".
@@ -321,21 +328,120 @@ Devuelve solo un JSON: {"titulares": [{"n": número, "titular": "..."}]}, con to
 """
 
 
-def escena_aerea(texto, escenas, pais):
-    # Si hubo un ataque por aire tiene que verse un avión, un helicóptero o un dron, aunque la IA lo olvide
+# país: (como lo dice la voz, en inglés para la foto, fuerza aérea, marina, palabras que lo delatan en una foto)
+PAISES_VEHICULO = {
+    "colombia": (r"colombian[oa]s?|colombia", "colombian", "Fuerza Aérea Colombiana avión", "Armada Nacional Colombia buque", "colombia colombian colombiana"),
+    "united states": (r"estadounidenses?|norteamerican[oa]s?|american[oa]s?|estados unidos|ee\.? ?uu", "american", "United States Air Force aircraft", "United States Navy ship", "usaf usa american uss"),
+    "russia": (r"rus[oa]s?|rusia", "russian", "Russian Air Force aircraft", "Russian Navy ship", "russian russia soviet"),
+    "china": (r"chin[oa]s?|china", "chinese", "Chinese Air Force aircraft", "Chinese Navy ship", "chinese china plaaf"),
+    "iran": (r"iranies|irani|iran", "iranian", "Iranian Air Force aircraft", "Iranian Navy ship", "iranian iran iriaf"),
+    "israel": (r"israelies|israeli|israel", "israeli", "Israeli Air Force aircraft", "Israeli Navy ship", "israeli israel iaf"),
+    "ukraine": (r"ucranian[oa]s?|ucrania", "ukrainian", "Ukrainian Air Force aircraft", "Ukrainian Navy ship", "ukrainian ukraine"),
+    "venezuela": (r"venezolan[oa]s?|venezuela", "venezuelan", "Aviación Militar Venezuela avión", "Armada Venezuela buque", "venezuelan venezuela venezolana"),
+    "united kingdom": (r"britanic[oa]s?|reino unido", "british", "Royal Air Force aircraft", "Royal Navy ship", "british raf hms"),
+    "france": (r"frances(?:a|es|as)?|francia", "french", "French Air Force aircraft", "French Navy ship", "french france"),
+    "north korea": (r"norcorean[oa]s?|corea del norte", "north korean", "North Korea Air Force aircraft", "North Korea navy ship", "north dprk"),
+    "japan": (r"japones(?:a|es|as)?|japon", "japanese", "Japan Air Self-Defense Force aircraft", "Japan Maritime Self-Defense Force ship", "japanese japan jasdf"),
+    "india": (r"\bindia", "indian", "Indian Air Force aircraft", "Indian Navy ship", "indian"),
+}
+# nombre en la noticia -> (cómo se reconoce en la escena, qué es)
+VEHICULOS = ((r"submarinos?", "submarine", "submarino"), (r"portaaviones", "aircraft carrier", "portaaviones"),
+             (r"barcos?|buques?|navios?|fragatas?|destructor(?:es)?|cargueros?|petroleros?|embarcacion(?:es)?",
+              "ship|vessel|boat|frigate|tanker|destroyer|carrier", "barco"),
+             (r"lanchas?", "boat|speedboat", "lancha"), (r"tren(?:es)?|locomotoras?|ferrocarril(?:es)?", "train|locomotive", "tren"),
+             (r"helicopteros?", "helicopter", "helicoptero"), (r"dron(?:es)?", "drone|uav", "dron"),
+             (r"avion(?:es)?|aeronaves?|cazas|cazabombarderos?|bombarderos?", "aircraft|airplane|plane|jet|bomber|fighter|airliner", "avion"),
+             (r"(?:ataques?|incursion(?:es)?|irrupcion|ofensivas?|operacion(?:es)?) aere[oa]s?|bombardeos?|bombarde\w+",
+              "aircraft|airplane|plane|jet|bomber|fighter|helicopter|drone", "avion"))
+MILITAR = (r"militar|guerra|armada|marina|naval|fragata|destructor|caza|bombard|ejercito|fuerza aerea|misil|ataque|ataco|incursion"
+           r"|irrupcion|ofensiva|explosiv|portaaviones|submarino")
+CIVIL = r"mercante|carguero|carga|petrolero|contenedor|comercial|pasajero|crucero|turist|pesquer|aerolinea|vuelo comercial"
+
+
+def que_vehiculo(frase, pais):
+    # De una frase como "dos buques mercantes chinos" saca (país, "civil" o "militar", tipo de barco)
+    de = next((n for n, (dicho, *_) in PAISES_VEHICULO.items() if re.search(r"\b(?:" + dicho + r")\b", frase)), "")
+    clase = "civil" if re.search(CIVIL, frase) else "militar" if re.search(MILITAR, frase) else ""
+    return de or (pais.lower() if pais.lower() in PAISES_VEHICULO else ""), clase
+
+
+def escena_vehiculos(texto, escenas, pais):
+    # Si se nombran barcos, trenes, aviones, submarinos o drones, tienen que verse, y del tipo y el país que se dice
     plano = sin_tildes(texto)
-    if not re.search(r"\b(ataque|incursion|irrupcion|bombarde|operacion|ofensiva|atac)", plano):
-        return escenas
-    for clave, visto, ver, archivo, stock in (
-            (r"\b(dron|drones)\b", "drone", "military drone flying", "dron militar", "drone flying"),
-            (r"\bhelicopteros?\b", "helicopter", "military helicopter flying", "helicóptero militar", "military helicopter"),
-            (r"\b(aere[oa]s?|bombarde\w*|aviones|cazas)\b", "aircraft|plane|jet|bomber|fighter",
-             "military aircraft flying", "avión Fuerza Aérea", "military aircraft")):
-        nombrado = re.search(clave, plano)
-        if nombrado and not any(re.search(visto, str(e["ver"]).lower()) for e in escenas):
-            propio = archivo + (" Colombia" if pais.lower() == "colombia" else "")
-            escenas = [{"palabra": nombrado.group(0), "ver": ver, "archivo": propio, "stock": stock}] + escenas
-    return escenas[:8]
+    nuevas, tipos = [], set()
+    for nombre, visto, tipo in VEHICULOS:
+        m = re.search(r"\b(?:" + nombre + r")\b", plano)
+        if not m or tipo in tipos or (tipo == "barco" and "portaaviones" in tipos and "ship" in visto and m.group(0) == "portaaviones"):
+            continue
+        tipos.add(tipo)
+        if any(re.search(r"\b(?:" + visto + r")s?\b", str(e["ver"]).lower()) for e in escenas):
+            continue
+        # Lo que se dice junto al vehículo manda; si no hay nada, la frase entera
+        cerca = plano[m.start():m.end() + 45].split(".")[0]
+        frase = plano[plano.rfind(".", 0, m.start()) + 1:].split(".")[0]
+        # "aviones rusos": manda lo de al lado. "Israel lanzó una ofensiva aérea": manda quien la hizo
+        de = que_vehiculo(cerca if tipo != "avion" or nombre.startswith("avion") else "", "")[0]
+        if not de:
+            antes = plano[plano.rfind(".", 0, m.start()) + 1:m.start()]
+            dichos = [(x.start(), n) for n, d in PAISES_VEHICULO.items() for x in [re.search(r"\b(?:" + d[0] + r")\b", antes)] if x]
+            de = min(dichos)[1] if dichos else que_vehiculo("", pais)[0]
+        clase = que_vehiculo(cerca, pais)[1]
+        if not clase:
+            clase = que_vehiculo(frase, pais)[1]
+        gentil, aerea, marina = PAISES_VEHICULO[de][1:4] if de else ("", "", "")
+        if tipo == "tren":
+            ver, archivo, stock = f"{gentil} train on the railway", f"tren {de or pais}", "train railway"
+        elif tipo == "submarino":
+            ver, archivo, stock = f"{gentil} navy submarine at sea", (marina.rsplit(" ", 1)[0] + " submarine" if de else "navy submarine"), "submarine"
+        elif tipo == "portaaviones":
+            ver, archivo, stock = f"{gentil} aircraft carrier at sea", f"{gentil} aircraft carrier".strip(), "aircraft carrier"
+        elif tipo in ("barco", "lancha"):
+            if clase == "militar" and tipo == "barco":
+                ver, archivo, stock = f"{gentil} navy warship at sea", marina or "navy warship", "warship"
+            elif tipo == "lancha":
+                ver, archivo, stock = f"{gentil} speedboat on the water", f"lancha {de or pais}", "speedboat"
+            elif "petroler" in cerca:
+                ver, archivo, stock = "oil tanker ship at sea", "oil tanker ship", "oil tanker"
+            elif "crucero" in cerca:
+                ver, archivo, stock = "cruise ship at sea", "cruise ship", "cruise ship"
+            elif "pesquer" in cerca:
+                ver, archivo, stock = "fishing boat at sea", "barco pesquero", "fishing boat"
+            else:
+                ver, archivo, stock = "merchant cargo ship at sea", "buque mercante", "cargo ship"
+        elif tipo == "dron":
+            ver, archivo, stock = ("military drone flying", "military drone", "drone flying") if clase != "civil" else \
+                ("drone flying", "dron", "drone flying")
+        elif tipo == "helicoptero":
+            ver, archivo, stock = (f"{gentil} military helicopter flying",
+                                   (aerea.replace("aircraft", "helicopter").replace("avión", "helicóptero") or "military helicopter"),
+                                   "military helicopter") if clase == "militar" else ("helicopter flying", f"helicóptero {de or pais}", "helicopter")
+        elif clase == "militar":
+            ver, archivo, stock = f"{gentil} military fighter aircraft flying", aerea or "military aircraft", "fighter jet"
+        else:
+            ver, archivo, stock = "passenger airliner airplane", f"avión comercial {de or pais}", "passenger airplane"
+        nuevas.append({"palabra": m.group(0).split()[-1], "ver": ver.strip(), "archivo": archivo, "stock": stock})
+    # Van primero para que no se queden por fuera
+    return (nuevas[:3] + escenas)[:8]
+
+
+def vehiculo_ajeno(c, ver):
+    # Verdadero si la foto dice ser de otro país, o de otro tipo, que el avión o barco del que se habla
+    ver = ver.lower()
+    if not re.search(r"\b(?:aircraft|airplane|plane|jet|fighter|bomber|warship|ship|submarine|helicopter|frigate|destroyer|tank)s?\b", ver):
+        return False
+    escrito = palabras_de(f"{c.get('tags', '')} {c['id']} {c.get('credito', '')}")
+    junto = " ".join(escrito)
+    militar = bool(re.search(r"military|navy|warship|fighter|bomber|frigate|destroyer|submarine|carrier", ver))
+    if re.search(r"cargo|merchant|passenger|airliner|cruise|tanker|fishing", ver) and not militar and \
+            re.search(r"\b(?:navy|warship|frigate|destroyer|air force|fighter|uss|hms)\b", junto):
+        return True
+    de = next((n for n, d in PAISES_VEHICULO.items() if re.search(r"\b" + d[1] + r"\b", ver)), "")
+    if not (militar and de):
+        return False
+    propias = set(PAISES_VEHICULO[de][4].split())
+    if propias & set(escrito):
+        return False
+    return any(set(d[4].split()) & set(escrito) for n, d in PAISES_VEHICULO.items() if n != de)
 
 
 def lista_de(valor, tipo=dict):
@@ -345,11 +451,12 @@ def lista_de(valor, tipo=dict):
 def armar_parte(texto, p, es_primera, es_ultima):
     pais = str(p.get("pais") or "Colombia")
     escenas = [e for e in lista_de(p.get("escenas")) if e.get("ver")][:8]
-    escenas = escena_aerea(texto, escenas, pais)
+    escenas = escena_vehiculos(texto, escenas, pais)
     personas = [x for x in lista_de(p.get("personas")) if x.get("nombre")][:6]
     seccion = str(p.get("seccion") or ("saludo" if es_primera else "despedida" if es_ultima else ""))
     return {"titulo": str(p.get("titulo") or "NOTICIERO"), "texto": texto, "pais": pais, "seccion": seccion,
             "gancho": str(p.get("gancho") or ""),
+            "frases": [f.strip(' ".') for f in lista_de(p.get("frases"), str) if 3 <= len(f.split()) <= 10][:5],
             "miniatura": p.get("miniatura") if isinstance(p.get("miniatura"), dict) else {},
             "titulares": [str(t) for t in lista_de(p.get("titulares"), str)][:5],
             "personajes": [str(x["nombre"]) for x in personas],
@@ -990,6 +1097,15 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
         evitar = [e for e in DESCARTAR if not any(p in " ".join(temas).lower()
                   for p in e.replace("a ", " ").split() if len(p) > 4)]
         evitar += FALSAS
+        # Mercante no es militar, y al revés: si solo se habla de uno, el otro no puede salir
+        dicho = " ".join(temas).lower()
+        for si, no, malo_ in ((r"cargo ship|merchant|tanker", r"warship|navy|frigate|destroyer", "a navy warship with guns"),
+                              (r"warship|navy ship|frigate|destroyer", r"cargo|merchant|cruise|tanker|fishing", "a cargo ship with containers"),
+                              (r"warship|navy ship|frigate|destroyer", r"cargo|merchant|cruise|tanker|fishing", "a cruise ship"),
+                              (r"military[a-z ]* aircraft|fighter|bomber", r"passenger|airliner|commercial|airline", "a passenger airliner"),
+                              (r"airliner|passenger plane|passenger airplane", r"military|fighter|bomber", "a military fighter jet")):
+            if re.search(si, dicho) and not re.search(no, dicho):
+                evitar.append(malo_)
         if es_colombia(parte["pais"]):
             evitar += OTRO_PAIS
         with torch.no_grad():
@@ -1025,6 +1141,9 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                 ajenas += 1
                 continue
             origen = validos[i].get("origen")
+            if origen is not None and origen < len(escenas) and vehiculo_ajeno(validos[i], escenas[origen]):
+                print("   Vehículo de otro país o de otro tipo, fuera:", str(validos[i]["id"])[:70])
+                continue
             if origen is not None and origen < len(escenas):
                 # Si se encontró buscando "Estadio El Campín", es de esa escena aunque se parezca a otra.
                 # Con el nombre propio en el archivo se le cree un poco más
@@ -1321,7 +1440,7 @@ def material_de_parte(parte, segundos=30):
             encontradas += buscar_fotos([f"{parte['pais']} {stock}"], vistos, 2, ("video", "foto", "pexels"))
         lista += [{**c, "origen": e} for c in encontradas]
     aprobados = seguras + revisar_fotos(parte, dudosas + lista)
-    if len(aprobados) < 3 and parte["escenas"]:
+    if len(aprobados) < 7 and parte["escenas"]:
         print("Pocas imágenes: busco más")
         mas = buscar_fotos(parte["escenas"], vistos, 3, ("video", "foto"))
         aprobados += revisar_fotos(parte, mas)
@@ -1460,8 +1579,8 @@ def crear_mapa(lugar, nombre, letrero=True):
             d.rectangle([x, 390, x + 8, 520], fill=ROJO)
             d.text((x + 30, 396), titulo, font=f1, fill=BLANCO)
             d.text((x + 32, 470), resto, font=f2, fill=GRIS_CLARO)
-        pais = buscar_lugar(partes_lugar[-1])
-        if pais and z > 5:
+        pais = buscar_lugar(partes_lugar[-1]) if letrero else None
+        if pais and z > 5 and letrero:
             zp = max(2, min(6, int(math.log2(360 / max(pais[2], 1) * 400 / 256))))
             chico = pedazo_de_mapa(pais[0], pais[1], zp, 400, 400)
             n = 2 ** zp * 256
@@ -1674,33 +1793,58 @@ def material_de_toma(numero, aprobados, parte, k):
     return "color", None
 
 
-def tarjeta_frase(frase, nombre):
-    # Cuando ya no quedan fotos nuevas, en vez de repetir una sale en grande lo que se está diciendo
+def tarjeta_frase(frase, nombre, parte=None):
+    # Cuando ya no quedan fotos nuevas, en vez de repetir una sale una frase corta sobre el mapa o la bandera del lugar
     global ultimo_credito
     ultimo_credito = ""
+    fondo = None
+    try:
+        if parte and parte["lugar"]:
+            clave = ("fondo_frase", parte["lugar"])
+            if clave not in cache:
+                cache[clave] = crear_mapa(parte["lugar"], f"fondo_frase_{len(cache)}.jpg", letrero=False)
+            mapa = cache[clave]
+            # Corrido, para que el punto rojo quede a la derecha y no debajo de la frase
+            fondo = Image.open(mapa).convert("RGB").crop((0, 200, 1200, 875)) if mapa else None
+        if fondo is None and parte:
+            codigo = "co" if es_colombia(parte["pais"]) else str((parte["banderas"] or [{}])[0].get("codigo") or "")
+            bandera = imagen_bandera(codigo) if len(codigo) == 2 else None
+            if bandera:
+                e = max(ANCHO / bandera.width, ALTO / bandera.height)
+                fondo = bandera.convert("RGB").resize((math.ceil(bandera.width * e), math.ceil(bandera.height * e)), Image.LANCZOS)
+                fondo = fondo.crop((0, 0, ANCHO, ALTO))
+    except Exception as error:
+        print("Frase sin fondo:", type(error).__name__, str(error)[:100])
     img = Image.new("RGB", (ANCHO, ALTO), AZUL_NOCHE)
     d = ImageDraw.Draw(img)
     for y in range(ALTO):
         d.line([(0, y), (ANCHO, y)], fill=tuple(int(a + (b - a) * y / ALTO) for a, b in zip((28, 62, 124), (10, 24, 58))))
-    d.polygon([(1500, 0), (ANCHO, 0), (ANCHO, ALTO), (1250, ALTO)], fill=(20, 46, 98))
+    if fondo is not None:
+        # A la izquierda queda oscuro para leer; a la derecha se ve el mapa o la bandera
+        velo = Image.new("L", (ANCHO, 1))
+        velo.putdata([int(225 - 130 * max(0, x / ANCHO - 0.3) / 0.7) for x in range(ANCHO)])
+        img = Image.composite(img, fondo.resize((ANCHO, ALTO)), velo.resize((ANCHO, ALTO)))
+        d = ImageDraw.Draw(img)
     d.rectangle([150, 150, 164, 700], fill=ROJO)
-    tam = 84
+    tam = 112
     while tam > 40:
         f = ImageFont.truetype(ruta_fuente("titular"), tam)
-        lineas = partir(d, frase, f, 1500, 20)
+        lineas = partir(d, frase, f, 1300, 20)
         if len(lineas) * tam * 1.25 <= 540:
             break
         tam -= 4
     y = 150 + (550 - len(lineas) * tam * 1.25) / 2
     for linea in lineas:
-        d.text((210, y), linea, font=f, fill=BLANCO)
+        d.text((210, y), linea, font=f, fill=BLANCO, stroke_width=3, stroke_fill=(8, 18, 48))
         y += tam * 1.25
     img.save(nombre, quality=95)
     return nombre
 
 
 def frase_en(parte, proporcion):
-    # La frase (o pedazo de frase) que se oye en ese punto de la noticia
+    # Frase corta de lo que se oye en ese punto de la noticia
+    if parte.get("frases"):
+        return parte["frases"][min(len(parte["frases"]) - 1, int(proporcion * len(parte["frases"])))]
     pedazos, llevo = [], 0
     texto = parte.get("sin_despedida") or parte["texto"]
     for f in re.split(r"(?<=[.!?;])\s+", texto.strip()):
@@ -1714,8 +1858,9 @@ def frase_en(parte, proporcion):
         llevo += len(f)
         if llevo >= proporcion * total:
             break
-    f = f.strip(" ,;")
-    return f[:1].upper() + f[1:]
+    f = f.strip(" ,;.")
+    # Si la IA no dio frases cortas y la del guion es larga, va el titular
+    return f[:1].upper() + f[1:] if len(f.split()) <= 10 else parte["titulo"]
 
 
 # ---------------- GRÁFICA DEL NOTICIERO ----------------
@@ -2347,7 +2492,7 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
             archivo = crear_mapa(partes[cual]["lugar"], f"titular_mapa_{i}.jpg")
             tipo = "foto" if archivo else tipo
         if not archivo:
-            tipo, archivo = "foto", tarjeta_frase(titular, f"titular_frase_{i}.jpg")
+            tipo, archivo = "foto", tarjeta_frase(titular, f"titular_frase_{i}.jpg", partes[cual] if cual else None)
         print(f"Titular '{titulo}': imagen de la noticia {cual}, {tipo}")
         if archivo.startswith("material_") and ultimo_credito:
             capa = con_credito(capa, ultimo_credito, f"titular_{i}c.png")
@@ -2357,39 +2502,46 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
 
 
 # ---------------- CLIPS VERTICALES (TikTok, Reels, Shorts) ----------------
-VENTANA = (1080, 900, 400)   # ancho, alto y altura a la que va la imagen
+VENTANA = (1080, 900, 510)   # centrada: 510 de azul arriba y 510 abajo; ancho, alto y altura a la que va la imagen
 
 
 def marco_vertical(titulo, seccion, fecha, nombre):
     # Fondo con hueco para la imagen, logo y titular grande
     ancho, alto, arriba = VENTANA
-    img = Image.new("RGBA", (1080, 1920))
+    img = Image.new("RGBA", (1080, 1920), (22, 52, 112, 255))
     d = ImageDraw.Draw(img)
-    for y in range(1920):
-        d.line([(0, y), (1080, y)], fill=tuple(int(a + (b - a) * y / 1920) for a, b in zip((22, 52, 112), (14, 36, 84))))
 
     def f(tipo, tam):
         return ImageFont.truetype(ruta_fuente(tipo), tam)
-    d.rectangle([60, 92, 70, 142], fill=ROJO)
-    d.text((86, 90), "BÚHO NOTICIAS", font=f("titular", 40), fill=BLANCO)
-    marca = ETIQUETAS.get(seccion, "NOTICIAS")
-    w = d.textlength(marca, font=f("marca", 26))
-    d.rectangle([1020 - w - 36, 94, 1020, 140], fill=ROJO)
-    d.text((1020 - w - 18, 100), marca, font=f("marca", 26), fill=BLANCO)
+    d.rectangle([60, 104, 70, 160], fill=ROJO)
+    d.text((86, 104), "BÚHO NOTICIAS", font=f("titular", 44), fill=BLANCO)
+    marca, tm = ETIQUETAS.get(seccion, "NOTICIAS"), 38
+    while d.textlength(marca, font=f("marca", tm)) > 1020 - 86 - 60 - d.textlength("BÚHO NOTICIAS", font=f("titular", 44)):
+        tm -= 2
+    w = d.textlength(marca, font=f("marca", tm))
+    d.rectangle([1020 - w - 44, 102, 1020, 162], fill=ROJO)
+    d.text((1020 - w - 22, 132), marca, font=f("marca", tm), fill=BLANCO, anchor="lm")
     tam = 74
     while tam > 44:
         lineas = partir(d, titulo.upper(), f("titular", tam), 960, 9)
         if len(lineas) <= (2 if tam > 58 else 3) and max(d.textlength(x, font=f("titular", tam)) for x in lineas) <= 960:
             break
         tam -= 4
-    y = 172 + (210 - len(lineas) * tam * 1.12) / 2
+    y = 192 + (290 - len(lineas) * tam * 1.12) / 2
     for linea in lineas:
         d.text((60, y), linea, font=f("titular", tam), fill=BLANCO)
         y += tam * 1.12
     d.rectangle([0, arriba - 6, 1080, arriba], fill=ROJO)
     d.rectangle([0, arriba + alto, 1080, arriba + alto + 6], fill=ROJO)
     img.paste((0, 0, 0, 0), (0, arriba, ancho, arriba + alto))
-    d.text((60, 1580), fecha, font=f("texto", 30), fill=GRIS_CLARO)
+    # Fecha grande y centrada, debajo de los subtítulos
+    ff = f("titular", 42)
+    w = d.textlength(fecha.upper(), font=ff)
+    if w > 940:
+        ff = f("titular", int(42 * 940 / w))
+        w = d.textlength(fecha.upper(), font=ff)
+    d.rectangle([540 - w / 2 - 26, 1640, 540 - w / 2 - 16, 1692], fill=ROJO)
+    d.text((540 - w / 2, 1666), fecha.upper(), font=ff, fill=BLANCO, anchor="lm")
     img.save(nombre)
 
 
@@ -2436,7 +2588,7 @@ def subtitulos(texto, antes, inicio, largo, segundo, nombre):
     lineas = ["[Script Info]", "PlayResX: 1080", "PlayResY: 1920", "WrapStyle: 0", "", "[V4+ Styles]",
               "Format: Name,Fontname,Fontsize,PrimaryColour,OutlineColour,BackColour,Bold,BorderStyle,Outline,Shadow,"
               "Alignment,MarginL,MarginR,MarginV",
-              "Style: S,DejaVu Sans,62,&H00FFFFFF,&H00180A04,&H00000000,-1,1,4,0,8,50,50,1345", "", "[Events]",
+              "Style: S,DejaVu Sans,62,&H00FFFFFF,&H00180A04,&H00000000,-1,1,4,0,8,50,50,1465", "", "[Events]",
               "Format: Layer,Start,End,Style,Text"]
     for g, a, b in zip(grupos, tiempos, tiempos[1:]):
         if b > a:
@@ -2567,13 +2719,18 @@ def hacer_miniatura(partes, registros, fecha):
         # La foto queda limpia arriba; abajo, bloques de color fuerte con el gancho
         texto = (saludo.get("gancho") or partes[cual]["titulo"]).upper().strip(' ."¡!')
         d = ImageDraw.Draw(img)
-        tam = 150
-        while tam > 58:
+        tam = 84
+        while tam > 48:
             f = ImageFont.truetype(ruta_fuente("titular"), tam)
             lineas = partir(d, texto, f, 1150, 9)
             if len(lineas) <= 2 and max(d.textlength(li, font=f) for li in lineas) <= 1150:
                 break
             tam -= 4
+        if len(lineas) == 2 and len(lineas[0].split()[-1]) <= 3 and len(lineas[0].split()) > 1:
+            # Que el primer renglón no termine en "A", "DE" o "EN"
+            corta = lineas[0].split()[-1]
+            if d.textlength(corta + " " + lineas[1], font=f) <= 1150:
+                lineas = [lineas[0].rsplit(" ", 1)[0], corta + " " + lineas[1]]
         alto_linea = int(tam * 1.18)
         y = H - 34 - len(lineas) * (alto_linea + 8)
         capa = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -2595,14 +2752,14 @@ def hacer_miniatura(partes, registros, fecha):
         # Lugar, encima del gancho
         lugar = str((saludo.get("miniatura") or {}).get("lugar") or ", ".join(partes[cual]["lugar"].split(",")[:2])).upper().strip()
         if lugar:
-            fl = ImageFont.truetype(ruta_fuente("titular"), 50)
-            y = cajas[0][2] - 78
+            fl = ImageFont.truetype(ruta_fuente("titular"), 34)
+            y = cajas[0][2] - 58
             w = d.textlength(lugar, font=fl)
-            d.rectangle([30, y, 30 + w + 96, y + 68], fill=(8, 18, 48))
-            d.ellipse([50, y + 15, 82, y + 47], fill=ROJO)
-            d.polygon([(52, y + 38), (80, y + 38), (66, y + 60)], fill=ROJO)
-            d.ellipse([59, y + 24, 73, y + 38], fill=BLANCO)
-            d.text((100, y + 4), lugar, font=fl, fill=BLANCO)
+            d.rectangle([30, y, 30 + w + 74, y + 50], fill=(8, 18, 48))
+            d.ellipse([44, y + 9, 68, y + 33], fill=ROJO)
+            d.polygon([(46, y + 27), (66, y + 27), (56, y + 43)], fill=ROJO)
+            d.ellipse([51, y + 16, 61, y + 26], fill=BLANCO)
+            d.text((82, y + 25), lugar, font=fl, fill=BLANCO, anchor="lm")
         # Mapa redondo arriba a la derecha
         mapa = crear_mapa(partes[cual]["lugar"], "miniatura_mapa.jpg", letrero=False) if partes[cual]["lugar"] and foto is not None else None
         if mapa:
@@ -2612,11 +2769,12 @@ def hacer_miniatura(partes, registros, fecha):
             d.ellipse([W - 266, 18, W - 18, 266], fill=(255, 212, 0))
             img.paste(m, (W - 257, 27), redondo.resize((230, 230), Image.LANCZOS))
         d = ImageDraw.Draw(img)
-        fm = ImageFont.truetype(ruta_fuente("titular"), 34)
-        w = d.textlength("BÚHO NOTICIAS", font=fm)
-        d.rectangle([24, 24, 24 + w + 36, 78], fill=(8, 18, 48))
-        d.rectangle([24, 24, 32, 78], fill=ROJO)
-        d.text((46, 30), "BÚHO NOTICIAS", font=fm, fill=BLANCO)
+        fm, fd = ImageFont.truetype(ruta_fuente("titular"), 28), ImageFont.truetype(ruta_fuente("titular"), 20)
+        w1, w2 = d.textlength("BÚHO NOTICIAS", font=fm), d.textlength(fecha.upper(), font=fd)
+        d.rectangle([28, 28, 28 + w1 + 32, 72], fill=(0, 0, 0))
+        d.text((44, 50), "BÚHO NOTICIAS", font=fm, fill=BLANCO, anchor="lm")
+        d.rectangle([28, 72, 28 + w2 + 32, 104], fill=ROJO)
+        d.text((44, 88), fecha.upper(), font=fd, fill=BLANCO, anchor="lm")
         d.rectangle([0, 0, W - 1, H - 1], outline=(255, 212, 0), width=10)
         img.convert("RGB").save("miniatura.jpg", quality=93)
         if credito and credito not in creditos:
@@ -2854,10 +3012,12 @@ def principal():
                 if not archivo:
                     frase = frase_en(parte, (k + 0.5) / cantidad)
                     if frase in frases_usadas:
+                        frase = next((x for x in parte.get("frases") or [] if x not in frases_usadas), frase)
+                    if frase in frases_usadas:
                         frase = parte["titulo"]
                     frases_usadas.add(frase)
                     print(f"Toma {numero}: no quedan fotos nuevas, va la frase en grande")
-                    tipo, archivo, credito = "foto", tarjeta_frase(frase, f"frase_{numero:03d}.jpg"), ""
+                    tipo, archivo, credito = "foto", tarjeta_frase(frase, f"frase_{numero:03d}.jpg", parte), ""
             quien = plan[k].get("persona") if isinstance(plan.get(k), dict) else ""
             registros.setdefault(indice, []).append(
                 {"tipo": tipo, "archivo": archivo, "cuadros": cuadros, "credito": credito if archivo else "",
