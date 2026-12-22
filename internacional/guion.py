@@ -254,6 +254,8 @@ def noticias_con_contexto():
     secciones, leidas = [], {}
     titulos = [tuple(reversed(re.sub(r"^- \(hace \d+ h\) ", "", t).rsplit(" - ", 1))) for t in "\n".join(
         [lista_mundo, lista_internacional, lista_economia, lista_deportes, lista_otros]).split("\n") if " - " in t[2:]]
+    # A veces llega una noticia sin título: esa no se cuenta (el 22 de diciembre eso tumbó el noticiero)
+    titulos = [t for t in titulos if len(t) == 2 and all(parte.strip() for parte in t)]
     for nombre, _, fuentes in FUENTES:
         with ThreadPoolExecutor(10) as grupo:
             respuestas = list(grupo.map(leer_fuente, [direccion for _, direccion in fuentes]))
