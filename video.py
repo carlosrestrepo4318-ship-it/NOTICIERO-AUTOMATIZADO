@@ -2107,12 +2107,14 @@ def bandera_de(parte, salida):
 def momento_de(nombre, parte, segundo, antes, inicio, largo):
     # En qué segundo de la voz se nombra esa persona o ese lugar (None si no se nombra)
     texto, claves = palabras_de(parte["texto"]), [w for w in palabras_de(nombre) if len(w) > 2]
-    for largo_clave in (len(claves), 1):
-        buscado = claves[-largo_clave:] if largo_clave else []
-        for n in range(len(texto) - len(buscado) + 1 if buscado else 0):
-            if texto[n:n + len(buscado)] == buscado:
-                return segundo(antes + n) if segundo else inicio + largo * n / max(1, len(texto))
-    return None
+    primeras = []
+    for buscado in [claves] + ([claves[-1:]] if claves and len(claves[-1]) > 3 else []):
+        primeras += [n for n in range(len(texto) - len(buscado) + 1 if buscado else 0) if texto[n:n + len(buscado)] == buscado][:1]
+    if not primeras:
+        return None
+    n = min(primeras)       # la primera vez que se nombra, con nombre completo o solo el apellido
+    # El segundo exacto en que se dice la palabra, no el de la pausa de antes
+    return segundo.exacto(antes + n) if segundo else inicio + largo * n / max(1, len(texto))
 
 
 sin_foto = []
@@ -2121,6 +2123,7 @@ sin_foto = []
 def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, largo):
     # Cada persona sale cuando la nombran, y el mapa cuando dicen el lugar
     plan, vistas, fichas = {}, set(), 0
+    momentos = parte["momentos"] = {}      # en qué segundo de la noticia se nombra lo de cada toma
 
     def poner(momento, cosa):
         k = 0 if momento is None else int((momento - inicio) / (largo / cantidad))
@@ -2129,6 +2132,8 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
             for opcion in (k + salto, k - salto):
                 if 0 <= opcion < cantidad and opcion not in plan:
                     plan[opcion] = cosa
+                    if momento is not None:
+                        momentos[opcion] = max(0.0, momento - inicio)
                     return
     if parte.get("lugar") and cantidad > 1:
         mapa = crear_mapa(parte["lugar"], f"mapa_{indice:02d}.jpg")
@@ -2163,6 +2168,44 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
                 poner(momento_de(palabra, parte, segundo, antes, inicio, largo) if palabra else None, c)
                 break
     return plan
+
+
+def al_nombrarse(plan, momentos, cantidad, largo):
+    # Las tomas no duran todas lo mismo: cada persona, lugar o cosa entra en el momento exacto en que la nombran, nunca antes.
+    # Devuelve el plan con las tomas en su nuevo puesto, y cuánto dura cada una
+    minimo = 1.5
+    fijas = []
+    for m, k in sorted((m, k) for k, m in momentos.items() if k in plan):
+        m = max(m - 0.05, fijas[-1][0] + minimo if fijas else 0.0)
+        if m <= largo - 1.0:
+            fijas.append((m, plan[k]))
+    if not fijas:
+        # Lo que se nombra en el último segundo no alcanza a verse: se quita, para que no salga antes de tiempo
+        return {k: x for k, x in plan.items() if k not in momentos}, None
+    sueltas = [plan[k] for k in sorted(plan) if k not in momentos]
+    libres = max(0, cantidad - len(fijas) - len(sueltas))
+    if fijas[0][0] < 1.0:
+        fijas[0] = (0.0, fijas[0][1])
+        tramos = []
+    else:
+        tramos = [[0.0, None, 1]]      # antes de que nombren a alguien va otra imagen de la noticia
+    tramos += [[m, cosa, 1] for m, cosa in fijas]
+    finales = [t[0] for t in tramos[1:]] + [largo]
+    for _ in range(libres + len(sueltas) - (tramos[0][1] is None)):
+        # Las demás imágenes se reparten en los tramos más largos
+        i = max(range(len(tramos)), key=lambda x: (finales[x] - tramos[x][0]) / tramos[x][2])
+        if (finales[i] - tramos[i][0]) / (tramos[i][2] + 1) < 2.2:
+            break
+        tramos[i][2] += 1
+    nuevo, duraciones = {}, []
+    for (desde, cosa, partes_), hasta in zip(tramos, finales):
+        for j in range(partes_):
+            if j == 0 and cosa is not None:
+                nuevo[len(duraciones)] = cosa
+            elif sueltas:
+                nuevo[len(duraciones)] = sueltas.pop(0)
+            duraciones.append((hasta - desde) / partes_)
+    return nuevo, duraciones
 
 
 def material_de_toma(numero, aprobados, parte, k):
@@ -3769,6 +3812,13 @@ def principal():
                                                             and p["seccion"] != "despedida"])
         antes = sum(len(palabras_de(p["texto"])) for p in partes[:indice])
         plan = planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, cortes[indice], largo)
+        if not parte.get("palabra") and segundo:
+            try:
+                plan, a_tiempo = al_nombrarse(plan, parte.get("momentos") or {}, cantidad, largo)
+                if a_tiempo:
+                    duraciones, cantidad = a_tiempo, len(a_tiempo)
+            except Exception as error:
+                print("Dejo las tomas parejas en", parte["titulo"], type(error).__name__, str(error)[:100])
         anterior, por_armar = None, []
         bandera_puesta = any(isinstance(x, str) and "bandera" in x for x in plan.values())
         planeadas = {id(c) for c in plan.values() if isinstance(c, dict)}
