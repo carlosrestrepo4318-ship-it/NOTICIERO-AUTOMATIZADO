@@ -405,6 +405,9 @@ QUÉ TAN RECIENTES: junto a cada noticia dice hace cuántas horas salió. Prefie
 menos, y después las de 6 o menos, siempre que sean importantes. Usa hasta de 12 horas. Una de más de 12 horas solo va si
 la cuentan muchos medios (ahí lo dice) o si no hay otra de ese tema (la de ciencia puede ser de hace unos días), y entonces cuenta lo último que se sabe. Entre una
 muy nueva pero menor y una importante de pocas horas más, gana la importante.
+El noticiero sale en la mañana: lo de ayer en el día ya no es noticia. Algo de ayer solo va si es un caso que sigue abierto y
+los medios lo siguen contando con fuerza; entonces arranca con lo NUEVO (lo último que se sabe, qué sigue) y resume en una frase
+lo que había pasado. Si no hay nada nuevo que contar, escoge otra. Nunca digas "hoy" de algo que pasó ayer: di "anoche" o "ayer".
 No digas en el guion hace cuántas horas salió la noticia ni cuántos medios la cuentan.
 
 NOTICIAS: son 14 en total, ni una menos ni una más, y bien contadas. Escoge las más importantes
