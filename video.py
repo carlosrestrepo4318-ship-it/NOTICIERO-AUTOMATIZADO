@@ -265,18 +265,23 @@ despedida, "NOTICIERO".
 "seccion": una de estas: "saludo", "nacional", "internacional", "economia", "deportes_nacional", "deportes_internacional",
 "salud", "ciencia", "tecnologia", "palabra" (la palabra del día), "despedida".
 "pais": el país donde ocurre la noticia, en inglés ("Colombia" para el saludo, la despedida y toda noticia nacional).
-"miniatura": solo para el saludo: {"ver": frase corta en inglés de la foto más fuerte para la noticia principal, con
+"miniatura": solo para el saludo: {"ver": frase corta en inglés de la foto más fuerte para la NOTICIA CENTRAL, la misma del gancho, con
 personas o vehículos en acción y el país, como "colombian army soldiers with rifles in the jungle"; si la noticia es de una
 persona conocida, que se le vea la cara y va su nombre en "archivo"; nunca fuego, humo ni
 paisajes solos, "archivo": búsqueda en español para Wikimedia Commons con nombre propio, como "Ejército Nacional de Colombia
 soldados", "stock": 2 palabras en inglés, "lugar": dónde pasó en máximo 3 palabras, como "SEGOVIA, ANTIOQUIA"}.
 "gancho": solo para el saludo: piensa como director de noticias: frase de 3 a 6 palabras que diga QUÉ pasó y A QUIÉN (el lugar va aparte), para la miniatura, que
-haga que la gente quiera abrir el video, sobre la noticia más fuerte de las que se anuncian, que dé curiosidad y sea verdad, sin exagerar ("DRONES ATACAN A MILITARES", "TRES SOLDADOS HERIDOS").
+haga que la gente quiera abrir el video, sobre la NOTICIA CENTRAL (la que va justo antes de la económica), que dé curiosidad y sea verdad, sin exagerar ("DRONES ATACAN A MILITARES", "TRES SOLDADOS HERIDOS").
 "titulares": solo para el saludo, la lista de los titulares que anuncia, en orden, de máximo 8 palabras cada uno.
 "personas": TODAS las personas que nombra el párrafo con nombre y apellido (o nombre artístico), en orden. Cada una es
 {"nombre": tal como está escrito, "cargo": su cargo u oficio en máximo 6 palabras según el texto,
 "pais": código de dos letras del país de donde es, solo si el texto dice de dónde es ("gy" si dice guyanesa), si no "",
 "pista": 2 palabras en español para no confundirla con otra del mismo nombre, como "entrenador fútbol"}.
+"protagonista": el animal, objeto, producto o cosa de la que trata la noticia, lo que el televidente espera ver SÍ O SÍ al leer el
+titular; no una persona, ni un lugar, ni una institución. Mismo formato de una escena, más "tipo": "animal" u "objeto". Ejemplos: si
+abaten a una osa polar, {"palabra": "osa", "ver": "polar bear with cub on snow", "archivo": "Ursus maritimus", "stock": "polar bear",
+"tipo": "animal"} (la especie EXACTA y de esa región, con su nombre científico en "archivo": polar no es pardo); si regulan los microchips, {"palabra": "microchips", "ver": "close-up of a computer microchip on a circuit board",
+"archivo": "microprocesador", "stock": "microchip", "tipo": "objeto"}. Si la noticia no trata de un animal ni de un objeto, {}.
 "escenas": de 5 a 8 cosas que nombra el párrafo y se pueden mostrar, en el orden en que se dicen, SIN las personas de
 la lista anterior: comunidades, grupos armados, ejército, instituciones, edificios, ciudades, carreteras, estadios,
 equipos y sus hinchas, selecciones, empresas, industrias, productos, vehículos, objetos, temas. Cada una es
@@ -445,6 +450,43 @@ def vehiculo_ajeno(c, ver):
     return any(set(d[4].split()) & set(escrito) for n, d in PAISES_VEHICULO.items() if n != de)
 
 
+# Por si la IA no dice cuál es el protagonista: lo que más sale en las noticias y se tiene que ver
+PROTAGONISTAS = (
+    (r"os[ao]s? polar(?:es)?", "polar bear on snow", "Ursus maritimus", "polar bear"),
+    (r"os[ao]s? de anteojos", "spectacled bear in the andes", "Tremarctos ornatus", "bear"),
+    (r"os[ao]s?", "bear in the wild", "oso pardo", "bear"), (r"ballenas?", "whale in the ocean", "ballena jorobada", "whale"),
+    (r"delfin(?:es)?", "dolphin in the water", "delfín", "dolphin"), (r"tibur[oó]n(?:es)?", "shark underwater", "tiburón", "shark"),
+    (r"elefantes?", "elephant in the wild", "elefante", "elephant"), (r"tigres?|tigresas?", "tiger in the wild", "Panthera tigris", "tiger"),
+    (r"jaguar(?:es)?", "jaguar in the jungle", "Panthera onca", "jaguar"), (r"leon(?:es)?|leonas?", "lion in the wild", "Panthera leo", "lion"),
+    (r"lobos?", "wolf in the wild", "Canis lupus", "wolf"), (r"perr[oa]s?", "dog outdoors", "perro", "dog"),
+    (r"gat[oa]s?", "domestic cat", "gato doméstico", "cat"), (r"caballos?|yeguas?", "horse in a field", "caballo", "horse"),
+    (r"hipop[oó]tamos?", "hippopotamus in a river", "hipopótamo", "hippo"), (r"ping[uü]inos?", "penguins on ice", "pingüino", "penguin"),
+    (r"tortugas?", "sea turtle", "tortuga marina", "turtle"), (r"serpientes?|culebras?", "snake in the wild", "serpiente", "snake"),
+    (r"(?:micro)?chips?|semiconductor(?:es)?|microprocesador(?:es)?", "close-up of a computer microchip on a circuit board", "microprocesador",
+     "microchip"),
+    (r"robots?", "real robot machine", "robot industrial", "robot"), (r"satelites?", "satellite in orbit", "satélite artificial", "satellite"))
+
+
+def escena_protagonista(titulo, texto, p, escenas):
+    # Devuelve las escenas con el protagonista de primero, y si está (un animal o un objeto se muestra aunque la foto no sea de ese país)
+    prota = p.get("protagonista") if isinstance(p.get("protagonista"), dict) else {}
+    if not (prota.get("ver") and str(prota.get("tipo")).lower() in ("animal", "objeto")):
+        prota = {}
+        # En deportes no: Leones, Tigres, Jaguares o Tiburones son equipos
+        for patron, ver, archivo, stock in (() if str(p.get("seccion")).startswith("deportes") else PROTAGONISTAS):
+            # Solo si está en el titular: ahí es de lo que trata la noticia
+            m = re.search(rf"\b(?:{patron})\b", sin_tildes(titulo))
+            dicha = m and next((w for w in texto.split() if re.fullmatch(patron.split(" polar")[0].split(" de ")[0],
+                                                                         sin_tildes(w).strip('.,;:"()'))), None)
+            if m:
+                prota = {"palabra": (dicha or m.group(0).split()[0]).strip('.,;:"()'), "ver": ver, "archivo": archivo, "stock": stock}
+                break
+    if not prota:
+        return escenas, False
+    palabra = sin_tildes(str(prota.get("palabra") or ""))
+    return ([prota] + [e for e in escenas if sin_tildes(str(e.get("palabra") or "")) != palabra])[:8], True
+
+
 def lista_de(valor, tipo=dict):
     return [v for v in valor if isinstance(v, tipo)] if isinstance(valor, list) else []
 
@@ -453,6 +495,7 @@ def armar_parte(texto, p, es_primera, es_ultima):
     pais = str(p.get("pais") or "Colombia")
     escenas = [e for e in lista_de(p.get("escenas")) if e.get("ver")][:8]
     escenas = escena_vehiculos(texto, escenas, pais)
+    escenas, protagonista = escena_protagonista(str(p.get("titulo") or ""), texto, p, escenas)
     personas = [x for x in lista_de(p.get("personas")) if x.get("nombre")][:6]
     seccion = str(p.get("seccion") or ("saludo" if es_primera else "despedida" if es_ultima else ""))
     return {"titulo": str(p.get("titulo") or "NOTICIERO"), "texto": texto, "pais": pais, "seccion": seccion,
@@ -463,7 +506,7 @@ def armar_parte(texto, p, es_primera, es_ultima):
             "cargos": {str(x["nombre"]): str(x.get("cargo") or "") for x in personas},
             "paises": {str(x["nombre"]): str(x.get("pais") or "").lower() for x in personas},
             "pistas": {str(x["nombre"]): str(x.get("pista") or "") for x in personas},
-            "escenas": [str(e["ver"]) for e in escenas],
+            "protagonista": protagonista, "escenas": [str(e["ver"]) for e in escenas],
             "palabras": [str(e.get("palabra") or "") for e in escenas],
             "archivo": [str(e.get("archivo") or "") for e in escenas],
             "busquedas": [str(e.get("stock") or e["ver"]) for e in escenas] or ["colombia"],
@@ -1119,6 +1162,13 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                               (r"airliner|passenger plane|passenger airplane", r"military|fighter|bomber", "a military fighter jet")):
             if re.search(si, dicho) and not re.search(no, dicho):
                 evitar.append(malo_)
+        # La especie exacta: un oso polar no es un oso pardo
+        for si, otras in ((r"polar bear", ["a brown bear", "a grizzly bear", "a black bear"]), (r"spectacled bear", ["a polar bear", "a grizzly bear"]),
+                          (r"brown bear|grizzly", ["a polar bear", "a panda"]), (r"jaguar", ["a lion", "a tiger", "a jaguar car"]),
+                          (r"\btiger", ["a lion", "a leopard"]), (r"\blion", ["a tiger", "a leopard"]), (r"whale", ["a dolphin", "a shark"]),
+                          (r"dolphin", ["a whale", "a shark"]), (r"wol(?:f|ves)", ["a pet dog"]), (r"sea turtle", ["a land tortoise"])):
+            if re.search(si, dicho) and not any(re.search(o.split(" ", 1)[1], dicho) for o in otras):
+                evitar += otras
         if es_colombia(parte["pais"]):
             evitar += OTRO_PAIS
         with torch.no_grad():
@@ -1150,7 +1200,10 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
         notas = []
         ajenas = 0
         for fila, (b, m, i, t) in enumerate(zip(bueno, malo, cuales, cual)):
-            if bool(es_lugar[fila]) and not es_del_lugar(validos[i], parte):
+            # El animal o el objeto del que trata la noticia sirve aunque la foto no diga de qué país es
+            es_protagonista = parte.get("protagonista") and validos[i].get("origen") == 0 and len(escenas) > 0 and \
+                float(parecido[fila, 0]) >= SIRVEN_MINIMO and float(parecido[fila, 0]) > float(m)
+            if bool(es_lugar[fila]) and not es_protagonista and not es_del_lugar(validos[i], parte):
                 ajenas += 1
                 continue
             origen = validos[i].get("origen")
@@ -1418,6 +1471,8 @@ def foto_de_wikidata(nombre, pista):
 
 
 def material_de_parte(parte, segundos=30):
+    if parte.get("protagonista"):
+        print("Protagonista que se tiene que ver:", parte["escenas"][0])
     print(f"--- {parte['titulo']} | personas: {parte['personajes']} | escenas: {parte['palabras']} | lugar: {parte['lugar']}")
     seguras, dudosas, vistos = [], [], set()
     for nombre in parte["personajes"]:
@@ -1448,7 +1503,7 @@ def material_de_parte(parte, segundos=30):
             if len(palabras_busqueda) < 2:
                 break
         encontradas = reales + \
-            buscar_fotos([stock], vistos, 2, ("video", "foto", "pexels"))
+            buscar_fotos([stock], vistos, 5 if e == 0 and parte.get("protagonista") else 2, ("video", "foto", "pexels"))
         if e < 5 and parte["pais"].lower() not in stock.lower():
             encontradas += buscar_fotos([f"{parte['pais']} {stock}"], vistos, 2, ("video", "foto", "pexels"))
         lista += [{**c, "origen": e} for c in encontradas]
@@ -2511,6 +2566,26 @@ def hacer_cortinilla(numero, imagen, cuadros, seccion="general"):
     return salida
 
 
+def cara_completa(archivo, nombre, ancho, alto):
+    # Los retratos son verticales: en vez de recortarlos (y dejar solo los ojos), la foto va entera sobre un fondo borroso de ella misma
+    try:
+        foto = Image.open(archivo).convert("RGB")
+        if foto.width / foto.height >= ancho / alto * 0.92:
+            return archivo
+        e = max(ancho / foto.width, alto / foto.height) / 8
+        fondo = foto.resize((math.ceil(foto.width * e), math.ceil(foto.height * e)), Image.BILINEAR)
+        w, h = ancho // 8, alto // 8
+        x, y = max(0, (fondo.width - w) // 2), max(0, (fondo.height - h) // 3)
+        fondo = fondo.crop((x, y, x + w, y + h)).filter(ImageFilter.GaussianBlur(7)).point(lambda v: int(v * 0.5)).resize((ancho, alto), Image.BICUBIC)
+        k = alto / foto.height
+        fondo.paste(foto.resize((round(foto.width * k), alto), Image.LANCZOS), ((ancho - round(foto.width * k)) // 2, 0))
+        fondo.save(nombre, quality=94)
+        return nombre
+    except Exception as error:
+        print("Dejo la foto como está:", archivo, type(error).__name__, str(error)[:100])
+        return archivo
+
+
 def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_suave=False):
     salida = f"toma_{numero:03d}.mp4"
     n = max(1, min(12, cuadros // 3))
@@ -2626,7 +2701,9 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
     total = max(1, round(segundos * FPS))
     frases = [f for f in re.split(r"(?<=[.!?])\s+", parte["texto"].strip()) if f]
     titulares = parte.get("titulares") or []
-    if not titulares or len(frases) <= len(titulares):
+    if "noticias más importantes" in parte["texto"]:
+        titulares = []      # el saludo ya no anuncia titulares: arranca de una con la primera noticia
+    elif not titulares or len(frases) <= len(titulares):
         titulares = frases[-3:] if len(frases) > 3 else []
     if titulares:
         primero = len(frases) - len(titulares)
@@ -2943,7 +3020,8 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
             entrada = (["-ss", f"{largo_video * 0.2:.1f}"] if largo_video > 40 else ["-stream_loop", "-1"]) + ["-i", t["archivo"]]
             base = f"[0:v]fps={FPS},scale={ancho}:{alto}:force_original_aspect_ratio=increase,crop={ancho}:{alto},setsar=1[b];"
         elif t["tipo"] == "foto":
-            entrada = ["-loop", "1", "-framerate", str(FPS), "-i", t["archivo"]]
+            foto = cara_completa(t["archivo"], f"cv_{indice:02d}_{k:02d}.jpg", ancho * 2, alto * 2) if t["persona"] else t["archivo"]
+            entrada = ["-loop", "1", "-framerate", str(FPS), "-i", foto]
             base = (f"[0:v]scale={ancho * 2}:{alto * 2}:force_original_aspect_ratio=increase,crop={ancho * 2}:{alto * 2}"
                     f":(iw-ow)/2:(ih-oh)/3,zoompan=z='1+0.08*on/{t['cuadros']}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
                     f":d=1:s={ancho}x{alto}:fps={FPS},setsar=1[b];")
@@ -3052,7 +3130,8 @@ def hacer_miniatura(partes, registros, fecha):
     try:
         from PIL import ImageEnhance
         saludo = partes[0]
-        cual = noticia_del_titular((saludo.get("titulares") or [partes[1]["titulo"]])[0], partes, set()) or 1
+        central = next((n for n, x in enumerate(partes) if x.get("central")), 1)
+        cual = central
         # La foto, el lugar y el mapa tienen que ser de la misma noticia que dice el gancho
         del_gancho = noticia_del_titular(str(saludo.get("gancho") or ""), partes, set())
         if del_gancho and del_gancho != cual:
@@ -3066,6 +3145,9 @@ def hacer_miniatura(partes, registros, fecha):
             mapa = crear_mapa(partes[cual]["lugar"], "miniatura_fondo.jpg")
             foto = Image.open(mapa).convert("RGB") if mapa else None
         if foto is not None:
+            if foto.width / foto.height < 1.3:
+                foto.save("miniatura_entera.jpg", quality=95)
+                foto = Image.open(cara_completa("miniatura_entera.jpg", "miniatura_cara.jpg", W, H)).convert("RGB")
             e = max(W / foto.width, H / foto.height)
             foto = foto.resize((math.ceil(foto.width * e), math.ceil(foto.height * e)), Image.LANCZOS)
             x, y = (foto.width - W) // 2, (foto.height - H) // 4
@@ -3411,6 +3493,8 @@ def principal():
                  "persona": quien or "", "cargo": parte["cargos"].get(quien, ""), "pais": parte["paises"].get(quien, "")})
             if credito and archivo:
                 capa_toma = con_credito(capa_toma, credito, f"credito_{numero:03d}.png")
+            if quien and tipo == "foto" and archivo:
+                archivo = cara_completa(archivo, f"cara_{numero:03d}.jpg", 2880, 1620)
             anterior = {"numero": numero, "tipo": tipo, "archivo": archivo, "cuadros": cuadros, "capa": capa_toma,
                         "entra_suave": k == 0 and indice > 0, "sale_suave": k == cantidad - 1 and indice < ultima}
             # Se arman al final de la noticia, cuando ya se sabe cuánto dura cada una

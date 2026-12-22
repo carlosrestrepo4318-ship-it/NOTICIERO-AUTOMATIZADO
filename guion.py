@@ -611,7 +611,20 @@ def acomodar_central(guion, puesto):
     return "\n\n".join(parrafos)
 
 
-guion = acomodar_central(revisar_guion(guion), 6)
+SALUDO_AL_AIRE = (f"{saludo}. Bienvenidos a Búho Noticias Nacional. Hoy es {fecha_hoy}, "
+                  "y estas son las noticias más importantes de Colombia y el mundo.")
+
+
+def saludo_corto(guion):
+    # Los titulares solo sirven para ordenar: al aire va el saludo y de una la primera noticia
+    parrafos = [p.strip() for p in guion.split("\n") if p.strip()]
+    while len(parrafos) > 16 and len(parrafos[1]) < 130:
+        parrafos.pop(1)     # titulares que llegaron en renglones aparte
+    parrafos[0] = SALUDO_AL_AIRE
+    return "\n\n".join(parrafos)
+
+
+guion = saludo_corto(acomodar_central(revisar_guion(guion), 6))
 
 # ---------- La palabra del día: con una cita de un gran libro. Todas se comprobaron en el libro original ----------
 # (las de libros en otro idioma son traducción propia). Cambia cada día y tarda más de dos meses en repetirse
