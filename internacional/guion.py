@@ -8,6 +8,7 @@ import calendar
 import urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from concurrent.futures import ThreadPoolExecutor
 import feedparser
 import requests
 
@@ -75,40 +76,78 @@ def arc(sitio, seccion):
 
 # Si una dirección no responde, simplemente no se usa. Entre más medios, menos se repiten
 FUENTES = [
-    ("INTERNACIONALES", 20, [("BBC Mundo", "https://feeds.bbci.co.uk/mundo/rss.xml"),
-                             ("DW", "https://rss.dw.com/xml/rss-sp-all"),
-                             ("France 24", "https://www.france24.com/es/rss"),
-                             ("Noticias ONU", "https://news.un.org/feed/subscribe/es/news/all/rss.xml"),
-                             ("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/"
-                                         "internacional/portada"),
-                             ("El Mundo", "https://e00-elmundo.uecdn.es/elmundo/rss/internacional.xml"),
-                             ("La Vanguardia", "https://www.lavanguardia.com/rss/internacional.xml"),
-                             ("Infobae", arc("infobae.com", "america/mundo")),
-                             ("Euronews", "https://es.euronews.com/rss"),
-                             ("CNN en Español", "https://cnnespanol.cnn.com/feed/"),
-                             ("Semana", arc("semana.com", "mundo")),
-                             ("El Tiempo", ELTIEMPO + "mundo.xml")]),
+    # Solo medios serios y reconocidos: agencias, televisiones públicas y periódicos de referencia de cada región
+    ("GRANDES MEDIOS DEL MUNDO", 14, [
+        ("BBC Mundo", "https://feeds.bbci.co.uk/mundo/rss.xml"), ("DW", "https://rss.dw.com/xml/rss-sp-all"),
+        ("Noticias ONU", "https://news.un.org/feed/subscribe/es/news/all/rss.xml"),
+        ("France 24", "https://www.france24.com/es/rss"), ("RFI", "https://www.rfi.fr/es/rss"),
+        ("The Guardian", "https://www.theguardian.com/world/rss"),
+        ("The New York Times", "https://rss.nytimes.com/services/xml/rss/nyt/World.xml"),
+        ("NPR", "https://feeds.npr.org/1004/rss.xml"), ("Le Monde", "https://www.lemonde.fr/international/rss_full.xml"),
+        ("CBC", "https://www.cbc.ca/webfeed/rss/rss-world"), ("Euronews", "https://es.euronews.com/rss"),
+        ("CNN en Español", "https://cnnespanol.cnn.com/feed/"), ("Swissinfo", "https://www.swissinfo.ch/spa/rss/")]),
+    ("ESPAÑA", 7, [
+        ("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/internacional/portada"),
+        ("RTVE", "https://api2.rtve.es/rss/temas_noticias.xml"),
+        ("El Mundo", "https://e00-elmundo.uecdn.es/elmundo/rss/internacional.xml"),
+        ("La Vanguardia", "https://www.lavanguardia.com/rss/internacional.xml"),
+        ("ABC", "https://www.abc.es/rss/2.0/internacional/"),
+        ("Europa Press", "https://www.europapress.es/rss/rss.aspx?ch=00069")]),
+    ("SURAMÉRICA", 14, [
+        ("Folha de São Paulo (Brasil)", "https://feeds.folha.uol.com.br/mundo/rss091.xml"),
+        ("Agência Brasil", "https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml"),
+        ("G1 (Brasil)", "https://g1.globo.com/rss/g1/mundo/"),
+        ("La Nación (Argentina)", arc("lanacion.com.ar", "el-mundo")), ("Clarín (Argentina)", "https://www.clarin.com/rss/mundo/"),
+        ("El Comercio (Perú)", "https://elcomercio.pe/arcio/rss/category/mundo/"), ("RPP (Perú)", "https://rpp.pe/rss"),
+        ("El Universo (Ecuador)", arc("eluniverso.com", "noticias/internacional")),
+        ("Primicias (Ecuador)", "https://www.primicias.ec/feed/"),
+        ("Los Tiempos (Bolivia)", "https://www.lostiempos.com/rss.xml"), ("La Razón (Bolivia)", "https://larazon.bo/feed/"),
+        ("El País (Uruguay)", arc("elpais.com.uy", "mundo")),
+        ("El Observador (Uruguay)", "https://www.elobservador.com.uy/rss/pages/home.xml"),
+        ("La Tercera (Chile)", arc("latercera.com", "mundo")),
+        ("BioBioChile", "https://www.biobiochile.cl/lista/categorias/internacional/feed"),
+        ("ABC Color (Paraguay)", arc("abc.com.py", "internacionales")),
+        ("Última Hora (Paraguay)", "https://www.ultimahora.com/rss/mundo.xml"),
+        ("Efecto Cocuyo (Venezuela)", "https://efectococuyo.com/feed/")]),
+    ("MÉXICO, CENTROAMÉRICA Y EL CARIBE", 10, [
+        ("El Universal (México)", arc("eluniversal.com.mx", "mundo")), ("La Jornada (México)", "https://www.jornada.com.mx/rss/mundo.xml"),
+        ("Prensa Libre (Guatemala)", "https://www.prensalibre.com/feed/"), ("La Hora (Guatemala)", "https://lahora.gt/feed/"),
+        ("La Nación (Costa Rica)", arc("nacion.com", "el-mundo")), ("La Prensa (Panamá)", arc("prensa.com", "mundo")),
+        ("La Prensa Gráfica (El Salvador)", "https://www.laprensagrafica.com/rss/internacional.xml"),
+        ("El Heraldo (Honduras)", "https://www.elheraldo.hn/rss"), ("Confidencial (Nicaragua)", "https://confidencial.digital/feed/"),
+        ("Diario Libre (R. Dominicana)", "https://www.diariolibre.com/rss/mundo.xml")]),
+    ("ASIA, ÁFRICA Y ORIENTE MEDIO", 8, [
+        ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"), ("The Hindu (India)", "https://www.thehindu.com/news/international/feeder/default.rss"),
+        ("The Japan Times", "https://www.japantimes.co.jp/feed/"), ("The Straits Times (Singapur)", "https://www.straitstimes.com/news/world/rss.xml"),
+        ("ABC (Australia)", "https://www.abc.net.au/news/feed/51120/rss.xml"), ("Mail & Guardian (Sudáfrica)", "https://mg.co.za/feed/"),
+        ("Africanews", "https://www.africanews.com/feed/rss"), ("South China Morning Post", "https://www.scmp.com/rss/91/feed")]),
     ("ECONOMÍA MUNDIAL", 6, [("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/economia/portada"),
                              ("El Mundo", "https://e00-elmundo.uecdn.es/elmundo/rss/economia.xml"),
                              ("La Vanguardia", "https://www.lavanguardia.com/rss/economia.xml"),
                              ("DW", "https://rss.dw.com/xml/rss-sp-eco"),
                              ("La República", "https://www.larepublica.co/rss")]),
-    ("DEPORTES INTERNACIONALES", 12, [("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/"
+    ("DEPORTES INTERNACIONALES", 12, [("BBC", "https://feeds.bbci.co.uk/sport/rss.xml"),
+                                      ("The Guardian", "https://www.theguardian.com/football/rss"),
+                                      ("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/"
                                                   "deportes/portada"),
                                       ("Marca", "https://e00-marca.uecdn.es/rss/futbol/futbol-internacional.xml"),
                                       ("Mundo Deportivo", "https://www.mundodeportivo.com/rss/futbol.xml"),
                                       ("AS", "https://feeds.as.com/mrss-s/pages/as/site/as.com/portada/"),
                                       ("Infobae", arc("infobae.com", "deportes")),
                                       ("El Tiempo", ELTIEMPO + "deportes.xml")]),
-    ("MEDICINA Y SALUD", 5, [("Infobae", arc("infobae.com", "salud")), ("Semana", arc("semana.com", "salud")),
+    ("MEDICINA Y SALUD", 6, [("OMS", "https://www.who.int/rss-feeds/news-english.xml"),
+                             ("BBC", "https://feeds.bbci.co.uk/news/health/rss.xml"), ("Infobae", arc("infobae.com", "salud")), ("Semana", arc("semana.com", "salud")),
                              ("El Mundo", "https://e00-elmundo.uecdn.es/elmundosalud/rss/portada.xml"),
                              ("El Tiempo", ELTIEMPO + "salud.xml")]),
-    ("CIENCIA", 5, [("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/ciencia/portada"),
+    ("CIENCIA", 6, [("BBC", "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"),
+                    ("Nature", "https://www.nature.com/nature.rss"), ("NASA", "https://www.nasa.gov/feed/"),
+                    ("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/ciencia/portada"),
                     ("El Mundo", "https://e00-elmundo.uecdn.es/elmundo/rss/ciencia.xml"),
                     ("El Tiempo", ELTIEMPO + "vida_ciencia.xml"),
                     ("Infobae", arc("infobae.com", "america/ciencia-america")),
                     ("DW", "https://rss.dw.com/xml/rss-sp-cyt")]),
-    ("TECNOLOGÍA", 5, [("Xataka", "https://www.xataka.com/index.xml"), ("Hipertextual", "https://hipertextual.com/feed"),
+    ("TECNOLOGÍA", 5, [("Xataka", "https://www.xataka.com/index.xml"), ("BBC", "https://feeds.bbci.co.uk/news/technology/rss.xml"),
+                       ("Hipertextual", "https://hipertextual.com/feed"),
                        ("Infobae", arc("infobae.com", "tecno")), ("El Tiempo", ELTIEMPO + "tecnosfera.xml")]),
 ]
 
@@ -153,7 +192,7 @@ def mucho_despliegue(entrada, todos):
     return sum(len(propias & palabras_clave(t)) >= 3 for t in todos if t != entrada.title) >= 2
 
 
-MINIMO = {"INTERNACIONALES": 11, "DEPORTES INTERNACIONALES": 6, "CIENCIA": 4}
+MINIMO = {"GRANDES MEDIOS DEL MUNDO": 8, "DEPORTES INTERNACIONALES": 6, "CIENCIA": 4}
 
 
 def noticias_con_contexto():
@@ -162,9 +201,14 @@ def noticias_con_contexto():
         [lista_mundo, lista_internacional, lista_economia, lista_deportes, lista_otros]).split("\n"))
     for nombre, cantidad, fuentes in FUENTES:
         listas = []
-        for medio, direccion in fuentes:
+        with ThreadPoolExecutor(10) as grupo:
+            leidas = list(grupo.map(leer_fuente, [direccion for _, direccion in fuentes]))
+        calladas = [medio for (medio, _), leida in zip(fuentes, leidas) if not leida]
+        if calladas:
+            print(f"{nombre}: no respondieron {', '.join(calladas)}")
+        for (medio, direccion), leida in zip(fuentes, leidas):
             # Los descubrimientos no salen todos los días: en ciencia se aceptan noticias de hasta 4 días
-            entradas = [e for e in leer_fuente(direccion)
+            entradas = [e for e in leida
                         if es_reciente(e, 4 if nombre == "CIENCIA" else 1) and e.get("title")]
             print(f"{nombre}: {len(entradas)} noticias de hoy en {direccion}")
             listas.append([(medio, e) for e in entradas])
@@ -187,10 +231,12 @@ def noticias_con_contexto():
         print(f"{nombre}: {len(ideales)} de menos de 6 h, {len(buenas)} de 6 a 12 h, "
               f"{len(viejas)} más viejas; uso {len(elegidas)}")
         noticias = []
-        for medio, e in elegidas:
+        with ThreadPoolExecutor(8) as grupo:
+            cuerpos = list(grupo.map(lambda x: texto_de_la_noticia(x[1].get("link", "")), elegidas))
+        for (medio, e), cuerpo in zip(elegidas, cuerpos):
             resumen = sin_etiquetas(e.get("summary", ""))
             noticias.append((sin_etiquetas(e.title), f"{medio}, hace {horas(e):.0f} horas",
-                             (resumen + " " + texto_de_la_noticia(e.get("link", ""))).strip()))
+                             (resumen + " " + cuerpo).strip()))
             ENLACES[sin_etiquetas(e.title)] = (medio, e.get("link", ""))
         secciones.append((nombre, noticias))
     return secciones
@@ -206,7 +252,8 @@ def contexto(letras):
     for nombre, noticias in CONTEXTO:
         if noticias:
             texto += f"\n{nombre}:\n"
-        for titulo, medio, cuerpo in noticias:
+        # A Groq, que aguanta poco, se le mandan menos noticias de cada región
+        for titulo, medio, cuerpo in noticias[:5 if letras < 300 else 99]:
             texto += f"- {titulo} ({medio}). {cuerpo[:letras]}\n"
     return texto
 
@@ -279,6 +326,10 @@ Fórmula 1, baloncesto).
 14: una de tecnología.
 Nada de farándula, espectáculos, horóscopos, ofertas ni consejos. Nada de política ni sucesos internos de Colombia: esas van
 en otro noticiero.
+De las 7 del mundo, ojalá al menos dos sean de América Latina (Suramérica, Centroamérica, México o el Caribe) y las demás de
+otras regiones, siempre que sean importantes. Una noticia local de un país solo va si le interesa a gente de otros países.
+Parte del material viene en inglés, portugués o francés: cuéntalo en buen español, sin traducir palabra por palabra.
+Si dos medios dan versiones o cifras distintas del mismo hecho, usa la que den las fuentes oficiales y di quién la dio.
 Explica cada noticia para alguien que vive en otro país: di siempre en qué país pasó, y si hace falta, dónde queda.
 Una noticia que sale en varios medios suele ser más importante.
 Cada noticia va en su propio párrafo, de 3 a 4 frases cortas: entre 55 y 65 palabras, y nunca más
@@ -511,6 +562,30 @@ for parrafo in [p for p in guion.split("\n") if len(p.strip()) > 160]:
     nota, titulo = max(notas, default=(0, ""))
     if nota >= 6:
         usadas.append({"inicio": parrafo.strip()[:60], "titulo": titulo, "medio": ENLACES[titulo][0], "enlace": ENLACES[titulo][1]})
+sin_fuente = [x.strip() for x in guion.split("\n") if len(x.strip()) > 160]
+sin_fuente = [x for x in sin_fuente[1:] if not any(x.startswith(u["inicio"][:50]) for u in usadas)]
+if sin_fuente:
+    # Las que vienen en otro idioma no se pueden emparejar por palabras: se le pregunta a Gemini
+    titulos = [t for _, noticias in CONTEXTO for t, _, _ in noticias]
+    pregunta = ("Abajo hay noticias en español (N) y una lista de títulos de prensa en varios idiomas (T). Di de qué título salió cada "
+                'noticia. Devuelve solo un JSON como {"N1": 23}. Si ninguno habla del mismo hecho, pon 0. No adivines.\n\n'
+                + "\n".join(f"N{n}: {x}" for n, x in enumerate(sin_fuente, 1)) + "\n\n"
+                + "\n".join(f"T{n}: {t}" for n, t in enumerate(titulos, 1)))
+    for este_modelo in ("gemini-flash-lite-latest", modelo):
+        try:
+            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{este_modelo}:generateContent",
+                              headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]}, timeout=120,
+                              json={"contents": [{"parts": [{"text": pregunta}]}],
+                                    "generationConfig": {"responseMimeType": "application/json"}})
+            datos = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+            for n, x in enumerate(sin_fuente, 1):
+                cual = str(datos.get(f"N{n}", 0)).lstrip("T")
+                if cual.isdigit() and 1 <= int(cual) <= len(titulos):
+                    t = titulos[int(cual) - 1]
+                    usadas.append({"inicio": x[:60], "titulo": t, "medio": ENLACES[t][0], "enlace": ENLACES[t][1]})
+            break
+        except Exception as error:
+            print("No pude emparejar fuentes con", este_modelo, type(error).__name__)
 with open("fuentes.json", "w", encoding="utf-8") as f:
     json.dump(usadas, f, ensure_ascii=False)
 print("Fuentes usadas:", [u["medio"] for u in usadas])
