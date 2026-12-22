@@ -1,5 +1,8 @@
 import os
 import re
+import math
+import unicodedata
+from collections import Counter
 import html
 import json
 import time
@@ -7,6 +10,7 @@ import calendar
 import urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from concurrent.futures import ThreadPoolExecutor
 import feedparser
 import requests
 
@@ -170,30 +174,77 @@ def palabras_clave(titulo):
     return {p for p in re.findall(r"\w+", titulo.lower()) if len(p) > 4}
 
 
-def mucho_despliegue(entrada, todos):
-    # La misma noticia aparece en al menos otros 2 titulares del día
-    propias = palabras_clave(entrada.title)
-    return sum(len(propias & palabras_clave(t)) >= 3 for t in todos if t != entrada.title) >= 2
-
-
+# "Fuerte en todos los noticieros": lo cuentan por lo menos estos medios distintos
+FUERTE = 5
 MINIMO = {"NACIONALES": 6, "INTERNACIONALES": 5, "DEPORTES (nacional e internacional)": 7,
           "CIENCIA": 4}
 
 
+# Una misma noticia se reconoce por las palabras raras que comparten los títulos (nombres, lugares), aunque estén en otro idioma
+PAISES_IGUALES = {"ukraine": "ucrania", "ukrainian": "ucrania", "russia": "rusia", "russian": "rusia", "germany": "alemania",
+                  "japan": "japon", "france": "francia", "brazil": "brasil", "spain": "espana", "greece": "grecia",
+                  "turkey": "turquia", "egypt": "egipto", "syria": "siria", "lebanon": "libano", "lebanese": "libano",
+                  "italy": "italia", "sweden": "suecia", "poland": "polonia", "nations": "naciones", "earthquake": "terremoto",
+                  "sismo": "terremoto", "election": "elecciones", "elections": "elecciones"}
+COMUNES = {"para", "como", "este", "esta", "estos", "tras", "entre", "sobre", "desde", "hasta", "contra", "with", "from", "that",
+           "this", "after", "over", "into", "will", "says", "have", "more", "than", "their", "what", "about", "according", "dice",
+           "segun", "anos", "hoy", "noticias", "todo", "todos", "pero", "porque", "cuando", "donde", "quien", "pela", "pelo",
+           "della", "delle", "dopo", "sono", "dans", "pour", "avec", "nuevo", "nueva", "primer", "primera", "puede", "video"}
+
+
+def raices(titulo):
+    limpio = "".join(c for c in unicodedata.normalize("NFD", titulo.lower()) if not unicodedata.combining(c))
+    return {PAISES_IGUALES.get(p, p)[:5] for p in re.findall(r"[a-z]+", limpio) if len(p) > 3 and p not in COMUNES}
+
+
+class Cobertura:
+    """Cuántos medios distintos están contando la misma noticia."""
+
+    def __init__(self, titulos):
+        self.titulos = [(medio.split(" (")[0].strip().lower(), titulo, raices(titulo)) for medio, titulo in dict.fromkeys(titulos)]
+        cuantas = Counter(r for _, _, propias in self.titulos for r in propias)
+        self.total = max(len(self.titulos), 3)
+        self.peso = {r: math.log(self.total / n) for r, n in cuantas.items()}
+        self.guardado = {}
+
+    def misma(self, unas, otras):
+        juntas = unas & otras
+        return len(juntas) >= 2 and sum(self.peso.get(r, 0) for r in juntas) >= 1.2 * math.log(self.total)
+
+    def medios(self, titulo):
+        if titulo not in self.guardado:
+            propias = raices(titulo)
+            self.guardado[titulo] = len({m for m, t, r in self.titulos if t == titulo or self.misma(propias, r)})
+        return self.guardado[titulo]
+
+
 def noticias_con_contexto():
-    secciones = []
-    todos = set(re.sub(r"^- \(hace \d+ h\) ", "", t) for t in "\n".join(
-        [lista_nacional, lista_internacional, lista_economia, lista_dep_nacional, lista_dep_internacional, lista_otros]).split("\n"))
-    for nombre, cantidad, fuentes in FUENTES:
-        listas = []
-        for medio, direccion in fuentes:
+    secciones, leidas = [], {}
+    titulos = [tuple(reversed(re.sub(r"^- \(hace \d+ h\) ", "", t).rsplit(" - ", 1))) for t in "\n".join(
+        [lista_nacional, lista_internacional, lista_economia, lista_dep_nacional, lista_dep_internacional, lista_otros]).split("\n") if " - " in t[2:]]
+    for nombre, _, fuentes in FUENTES:
+        with ThreadPoolExecutor(10) as grupo:
+            respuestas = list(grupo.map(leer_fuente, [direccion for _, direccion in fuentes]))
+        calladas = [medio for (medio, _), r in zip(fuentes, respuestas) if not r]
+        if calladas:
+            print(f"{nombre}: no respondieron {', '.join(calladas)}")
+        leidas[nombre] = []
+        for (medio, direccion), respuesta in zip(fuentes, respuestas):
             # Los descubrimientos no salen todos los días: en ciencia se aceptan noticias de hasta 4 días
-            entradas = [e for e in leer_fuente(direccion)
-                        if es_reciente(e, 4 if nombre == "CIENCIA" else 1) and e.get("title")]
+            entradas = [e for e in respuesta if es_reciente(e, 4 if nombre == "CIENCIA" else 1) and e.get("title")]
             print(f"{nombre}: {len(entradas)} noticias de hoy en {direccion}")
-            listas.append([(medio, e) for e in entradas])
-            todos.update(e.title for e in entradas)
+            leidas[nombre].append([(medio, e) for e in entradas])
+            titulos += [(medio, e.title) for e in entradas]
+    cobertura = Cobertura(titulos)
+    ya_van = []  # lo que ya se escogió en cualquier sección, para no llenar todo con el mismo hecho
+
+    def repetida(titulo, tope):
+        propias = raices(titulo)
+        return sum(cobertura.misma(propias, otras) for otras in ya_van) >= tope
+
+    for nombre, cantidad, fuentes in FUENTES:
         # Una de cada fuente por turnos, para que no salgan todas de la misma
+        listas = leidas[nombre]
         mezcla, vistos = [], set()
         for puesto in range(max([len(x) for x in listas] or [0])):
             for lista in listas:
@@ -205,17 +256,44 @@ def noticias_con_contexto():
         frescas = sum(horas(x[1]) <= HORAS_FRESCAS for x in ideales)
         buenas = [x for x in mezcla if HORAS_IDEAL < horas(x[1]) <= HORAS_TOPE]
         viejas = sorted((x for x in mezcla if horas(x[1]) > HORAS_TOPE), key=lambda x: horas(x[1]))
-        elegidas = (ideales + buenas)[:cantidad]
-        faltan = MINIMO.get(nombre, 1) - len(elegidas)
-        if faltan > 0:
-            elegidas += sorted(viejas, key=lambda x: not mucho_despliegue(x[1], todos))[:faltan]
+
+        def cuantos(x):
+            return cobertura.medios(x[1].title)
+
+        elegidas = []
+
+        def tomar(lista, hasta, tope):
+            for x in lista:
+                if len(elegidas) >= hasta:
+                    break
+                if x not in elegidas and not repetida(x[1].title, tope):
+                    elegidas.append(x)
+                    ya_van.append(raices(x[1].title))
+
+        # 1. Lo que está fuerte en todos los noticieros entra aunque tenga hasta 24 horas (máximo 2 por sección)
+        tomar(sorted((x for x in viejas if horas(x[1]) <= 24 and cuantos(x) >= FUERTE), key=lambda x: -cuantos(x)), 2, 1)
+        fuertes = len(elegidas)
+        # 2. Lo que cuentan varios medios, de 12 horas o menos: hasta la mitad de los puestos
+        tomar(sorted((x for x in ideales + buenas if cuantos(x) >= 3), key=lambda x: (-cuantos(x), horas(x[1]) > HORAS_IDEAL)),
+              fuertes + (cantidad - fuertes + 1) // 2, 2)
+        varias = len(elegidas) - fuertes
+        # 3. El resto por hora: primero las de 3 horas, luego las de 6 y luego las de 12
+        tomar(ideales + buenas, cantidad, 3)
+        tomar(ideales + buenas, min(cantidad, MINIMO.get(nombre, 1)), 99)
+        tomar(sorted(viejas, key=lambda x: -cuantos(x)), min(cantidad, MINIMO.get(nombre, 1)), 99)
         print(f"{nombre}: {frescas} de menos de 3 h, {len(ideales) - frescas} de 3 a 6 h, {len(buenas)} de 6 a 12 h, "
-              f"{len(viejas)} más viejas; uso {len(elegidas)}")
+              f"{len(viejas)} más viejas; uso {len(elegidas)} ({varias} que cuentan varios medios, {fuertes} de más de 12 h muy fuertes)")
+        for x in elegidas:
+            if cuantos(x) >= 3:
+                print(f"   {cuantos(x)} medios: {x[1].title[:90]} (hace {horas(x[1]):.0f} h)")
         noticias = []
-        for medio, e in elegidas:
+        with ThreadPoolExecutor(8) as grupo:
+            cuerpos = list(grupo.map(lambda x: texto_de_la_noticia(x[1].get("link", "")), elegidas))
+        for (medio, e), cuerpo in zip(elegidas, cuerpos):
             resumen = sin_etiquetas(e.get("summary", ""))
-            noticias.append((sin_etiquetas(e.title), f"{medio}, hace {horas(e):.0f} horas",
-                             (resumen + " " + texto_de_la_noticia(e.get("link", ""))).strip()))
+            n = cobertura.medios(e.title)
+            noticias.append((sin_etiquetas(e.title), f"{medio}, hace {horas(e):.0f} horas" + (f", la cuentan {n} medios" if n >= 3 else ""),
+                             (resumen + " " + cuerpo).strip()))
             ENLACES[sin_etiquetas(e.title)] = (medio, e.get("link", ""))
         secciones.append((nombre, noticias))
     return secciones
@@ -289,10 +367,10 @@ CÓMO SE CUENTA CADA NOTICIA:
   tragedias, tono sobrio.
 
 QUÉ TAN RECIENTES: junto a cada noticia dice hace cuántas horas salió. Prefiere las de 3 horas o
-menos, y después las de 6 o menos, siempre que sean importantes. Usa hasta de 12 horas. Una de más de 12 horas solo va si es de
-mucho despliegue o si no hay otra de ese tema (la de ciencia puede ser de hace unos días), y entonces cuenta lo último que se sabe. Entre una
+menos, y después las de 6 o menos, siempre que sean importantes. Usa hasta de 12 horas. Una de más de 12 horas solo va si
+la cuentan muchos medios (ahí lo dice) o si no hay otra de ese tema (la de ciencia puede ser de hace unos días), y entonces cuenta lo último que se sabe. Entre una
 muy nueva pero menor y una importante de pocas horas más, gana la importante.
-No digas en el guion hace cuántas horas salió la noticia.
+No digas en el guion hace cuántas horas salió la noticia ni cuántos medios la cuentan.
 
 NOTICIAS: son 14 en total, ni una menos ni una más, y bien contadas. Escoge las más importantes
 en cada tema, exactamente en este orden:
@@ -314,7 +392,8 @@ Nada de farándula, espectáculos, entretenimiento, horóscopos, ofertas ni cons
 En las internacionales di siempre en qué país pasó. Si dos medios dan versiones o cifras distintas del mismo hecho, usa la que
 den las fuentes oficiales y di quién la dio.
 Parte del material viene en italiano o inglés: cuéntalo en buen español, sin traducir palabra por palabra.
-Una noticia que sale en varios medios suele ser más importante.
+Donde dice "la cuentan N medios" es que varios la están contando a la vez: entre más medios, más importante suele ser. Escoge
+las de mayor relevancia, y si es internacional, las que le importan al mundo entero y no solo a un país.
 Cada noticia va en su propio párrafo, de 3 a 4 frases cortas: entre 55 y 65 palabras, y nunca más
 de 75. Corta pero explicada: qué pasó y dónde, por qué pasó o qué venía de antes, y a quién afecta
 o qué sigue. Deja por fuera los datos que no ayudan a entenderla.
