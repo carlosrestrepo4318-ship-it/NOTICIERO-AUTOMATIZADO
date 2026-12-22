@@ -224,7 +224,8 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 fecha_hoy = f"{DIAS[ahora.weekday()]} {ahora.day} de {MESES[ahora.month - 1]} de {ahora.year}"
 
-DESPEDIDA = "Gracias por acompañarnos. Esto fue todo por hoy. Hasta mañana."
+DESPEDIDA = ("Si quieres seguir informado, dale me gusta, suscríbete, activa la campanita y déjanos tus comentarios. "
+             "Gracias por acompañarnos. Esto fue todo por hoy. Hasta mañana.")
 
 def hacer_prompt(letras):
     return f"""Eres el director de noticias de Búho Noticias, un noticiero colombiano serio. Decides qué

@@ -270,6 +270,8 @@ def icono(seccion, t):
         return Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))   # sin dibujo: solo las letras
     if seccion == "economia":
         return icono_economia(t)
+    if seccion == "suscribete":
+        return icono_campana(t)
     if seccion in especiales:
         return especiales[seccion](t)
     k = 2

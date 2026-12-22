@@ -19,6 +19,7 @@ VOZ_PALABRA = "Charon"
 ESTILO_PALABRA = ("periodista colombiano, voz de hombre profunda, cálida y con peso, con acento de Bogotá; lee despacio y "
                   "solemne, como quien lee en voz alta de un gran libro; hace una pausa clara después de decir la palabra, otra "
                   "después de nombrar al autor y el libro, y respeta cada coma de la cita; pronuncia completa cada palabra")
+ESTILO_DESPEDIDA = ESTILO + "; se despide en tono calmado, cercano y elegante, sin afán y sin sonar a comercial"
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 CLAVE = os.environ["GEMINI_API_KEY"]
 
@@ -42,7 +43,8 @@ for parrafo in texto.split("\n"):
         continue
     actual += parrafo + "\n"
 if actual:
-    partes.append((actual, VOZ, ESTILO))
+    # Lo que queda después de la palabra del día es la despedida
+    partes.append((actual, VOZ, ESTILO_DESPEDIDA if partes and partes[-1][1] == VOZ_PALABRA else ESTILO))
 
 agotados = set()
 

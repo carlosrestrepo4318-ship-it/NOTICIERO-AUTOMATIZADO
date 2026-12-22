@@ -2231,6 +2231,147 @@ def tarjeta_palabra(palabra, frase, autor, nombre, titular=""):
     return nombre
 
 
+def dibujar_campana(d, cx, cy, tam, angulo, color, k=1):
+    # Campanita que se mece desde arriba. "tam" es el alto
+    def giro(x, y):
+        a = math.radians(angulo)
+        y += tam * 0.5
+        return ((cx + x * math.cos(a) - y * math.sin(a)) * k, (cy - tam * 0.5 + x * math.sin(a) + y * math.cos(a)) * k)
+    borde = []
+    for n in range(41):
+        u = math.pi * n / 40
+        borde.append((-0.27 * math.cos(u), -0.14 - 0.27 * math.sin(u)))
+    borde += [(0.29, 0.10), (0.42, 0.27), (0.42, 0.32), (-0.42, 0.32), (-0.42, 0.27), (-0.29, 0.10)]
+    d.polygon([giro(x * tam, y * tam) for x, y in borde], fill=color)
+    x, y = giro(0, -0.44 * tam)
+    r = 0.055 * tam * k
+    d.ellipse([x - r, y - r, x + r, y + r], fill=color)
+    x, y = giro(0, 0.40 * tam)
+    r = 0.095 * tam * k
+    d.ellipse([x - r, y - r, x + r, y + r], fill=color)
+
+
+def dibujar_mano(d, cx, cy, tam, color, k=1):
+    # Manito de "me gusta"
+    def caja(x0, y0, x1, y1, r):
+        d.rounded_rectangle([(cx + x0 * tam) * k, (cy + y0 * tam) * k, (cx + x1 * tam) * k, (cy + y1 * tam) * k], r * tam * k, fill=color)
+    caja(-0.46, -0.04, -0.27, 0.42, 0.04)
+    d.polygon([((cx + x * tam) * k, (cy + y * tam) * k) for x, y in
+               ((-0.21, -0.02), (-0.06, -0.20), (-0.01, -0.44), (0.09, -0.48), (0.17, -0.38), (0.14, -0.20), (0.09, -0.06),
+                (0.30, -0.06), (0.30, 0.42), (-0.10, 0.42), (-0.21, 0.36))], fill=color)
+    for n, largo in enumerate((0.44, 0.46, 0.42, 0.36)):
+        caja(0.02, -0.07 + n * 0.125, largo, 0.045 + n * 0.125, 0.055)
+
+
+def dibujar_globito(d, cx, cy, tam, color, k=1):
+    # Globito de comentarios
+    d.rounded_rectangle([(cx - 0.45 * tam) * k, (cy - 0.40 * tam) * k, (cx + 0.45 * tam) * k, (cy + 0.24 * tam) * k], 0.14 * tam * k, fill=color)
+    d.polygon([((cx - 0.22 * tam) * k, (cy + 0.2 * tam) * k), ((cx + 0.04 * tam) * k, (cy + 0.2 * tam) * k),
+               ((cx - 0.26 * tam) * k, (cy + 0.46 * tam) * k)], fill=color)
+
+
+DORADO = (255, 205, 60)
+LUGARES_CIERRE = (405, 775, 1145, 1515)      # dónde va cada dibujo en la pantalla final
+
+
+def icono_campana(t):
+    # Pantalla final: la campanita se mece apenas, con calma
+    k = 2
+    capa = Image.new("RGBA", (300 * k, 300 * k), (0, 0, 0, 0))
+    dibujar_campana(ImageDraw.Draw(capa), 150, 150, 92, 7 * math.sin(t * 2.4), (*DORADO, 255), k)
+    salida = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
+    salida.paste(capa.resize((300, 300), Image.LANCZOS), (LUGARES_CIERRE[2] - 150, 560 - 150))
+    return salida
+
+
+def tarjeta_suscribete(nombre):
+    # Sencilla y elegante: cuatro dibujos dorados en fila, sin botones ni colores fuertes
+    k = 2
+    pequeno = Image.new("RGB", (192, 108))
+    pp = pequeno.load()
+    for y in range(108):
+        for x in range(192):
+            t = min(1.0, (((x - 96) / 192) ** 2 * 1.4 + ((y - 42) / 108) ** 2) ** 0.5 * 1.7)
+            pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((20, 44, 92), AZUL_NOCHE))
+    img = pequeno.resize((ANCHO * k, ALTO * k), Image.BICUBIC)
+    d = ImageDraw.Draw(img)
+    d.text((960 * k, 300 * k), "Si quieres seguir informado", font=ImageFont.truetype(ruta_fuente("titular"), 68 * k), fill=BLANCO, anchor="mm")
+    d.rectangle([870 * k, 372 * k, 1050 * k, 377 * k], fill=ROJO)
+    f = ImageFont.truetype(ruta_fuente("texto"), 38 * k)
+    for n, (x, texto) in enumerate(zip(LUGARES_CIERRE, ("Me gusta", "Suscríbete", "Campanita", "Comentarios"))):
+        d.ellipse([(x - 100) * k, 460 * k, (x + 100) * k, 660 * k], outline=DORADO, width=3 * k)
+        if n == 0:
+            dibujar_mano(d, x, 560, 96, DORADO, k)
+        elif n == 1:
+            d.rounded_rectangle([(x - 56) * k, 522 * k, (x + 56) * k, 598 * k], 18 * k, outline=DORADO, width=6 * k)
+            d.polygon([((x - 15) * k, 540 * k), ((x - 15) * k, 580 * k), ((x + 22) * k, 560 * k)], fill=DORADO)
+        elif n == 3:
+            dibujar_globito(d, x, 560, 92, DORADO, k)
+        d.text((x * k, 712 * k), texto, font=f, fill=BLANCO, anchor="mm")
+    img.resize((ANCHO, ALTO), Image.LANCZOS).save(nombre, quality=95)
+    return nombre
+
+
+def dibujos_aviso():
+    # Los dos avisos pequeños: la manito, y "Suscríbete" con la campanita que aparece después
+    k = 3
+    for nombre, w in (("aviso_mano.png", 96), ("aviso_suscribete.png", 238), ("aviso_campana.png", 96)):
+        img = Image.new("RGBA", (w * k, 96 * k), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        d.rounded_rectangle([2 * k, 14 * k if w > 96 else 2 * k, (w - 2) * k, 82 * k if w > 96 else 94 * k], 46 * k, fill=(*AZUL_NOCHE, 190))
+        if nombre == "aviso_mano.png":
+            dibujar_mano(d, 47, 48, 48, BLANCO, k)
+        elif nombre == "aviso_campana.png":
+            dibujar_campana(d, 48, 48, 50, 0, DORADO, k)
+        else:
+            d.text((w / 2 * k, 48 * k), "Suscríbete", font=ImageFont.truetype(ruta_fuente("titular"), 31 * k), fill=BLANCO, anchor="mm")
+        img.resize((w, 96), Image.LANCZOS).save(nombre)
+
+
+TRISTE = (r"muert|murio|murier|fallec|asesin|homicid|masacre|herid|victima|tragedi|tragic|atentad|ataque|bombard|misil|guerra|secuestr"
+          r"|desaparec|terremoto|incendi|accident|abuso|violaci|suicid|cancer|epidemi|luto|sepeli")
+
+
+def momentos_de_aviso(partes, largos):
+    # Al azar, en pocas noticias, y nunca sobre una noticia triste, la central o la económica
+    import random
+    sirven = [n for n, p in enumerate(partes) if n >= 2 and n < len(partes) - 1 and largos[n] > 14 and not p.get("central")
+              and not p.get("palabra") and seccion_de(p) != "economia"
+              and not re.search(TRISTE, sin_tildes(p["titulo"] + " " + p["texto"]))]
+    escogidas = sorted(random.sample(sirven, min(4, len(sirven))))
+    avisos = {n: ("mano" if i % 2 == 0 else "suscribete", random.uniform(3.0, largos[n] - 8)) for i, n in enumerate(escogidas)}
+    print("Avisos suaves:", {partes[n]["titulo"]: (a, round(t)) for n, (a, t) in avisos.items()})
+    return avisos
+
+
+def poner_aviso(toma, cuadros, desde, cual, cuando):
+    # Aparece y se va despacio, sin moverse ni sonar. "desde": segundo de la noticia en que empieza la toma
+    piezas = [("aviso_mano.png", 1770, cuando, 4.0)] if cual == "mano" else \
+        [("aviso_suscribete.png", 1510, cuando, 5.5), ("aviso_campana.png", 1770, cuando + 1.4, 4.1)]
+    fin = desde + cuadros / FPS
+    if not any(t < fin and t + d > desde for _, _, t, d in piezas):
+        return
+    salida = toma.replace(".mp4", "_aviso.mp4")
+    try:
+        if not os.path.exists("aviso_mano.png"):
+            dibujos_aviso()
+        entradas, filtro, base = [], f"[0:v]setpts=PTS+{desde:.4f}/TB[b0];", "b0"
+        for n, (archivo, x, t, d) in enumerate(piezas, 1):
+            entradas += ["-loop", "1", "-framerate", str(FPS), "-i", archivo]
+            filtro += (f"[{n}:v]format=rgba,setpts=PTS+{desde:.4f}/TB,fade=t=in:st={t:.3f}:d=0.7:alpha=1,"
+                       f"fade=t=out:st={t + d - 0.7:.3f}:d=0.7:alpha=1[i{n}];"
+                       f"[{base}][i{n}]overlay=x={x}:y=640:enable='between(t,{t:.3f},{t + d:.3f})'[b{n}];")
+            base = f"b{n}"
+        filtro += f"[{base}]setpts=N/({FPS}*TB),format=yuv420p[v]"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", toma] + entradas +
+                       ["-filter_complex", filtro, "-map", "[v]", "-an", "-frames:v", str(cuadros), "-r", str(FPS),
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", salida], check=True, timeout=240)
+        if video_sirve(salida):
+            os.replace(salida, toma)
+    except Exception as error:
+        print("Sigo sin el aviso en", toma, type(error).__name__, str(error)[:120])
+
+
 def icono_economia(t):
     # Barras que crecen y una moneda con el signo pesos
     k = 2
@@ -2323,6 +2464,8 @@ def icono(seccion, t):
         return capa
     if seccion == "economia":
         return icono_economia(t)
+    if seccion == "suscribete":
+        return icono_campana(t)
     if seccion in ("palabra", "sencilla"):
         return Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))   # sin dibujo: solo las letras
     return icono_globo(t)
@@ -3109,6 +3252,7 @@ def principal():
         if indice > 0 or ultima == 0:
             materiales[indice] = [] if parte.get("palabra") else material_de_parte(parte, voces[indice][1])
     registros = {}
+    avisos = momentos_de_aviso(partes, [v[1] for v in voces])
     for indice, parte in enumerate(partes):
         if indice > 0:
             imagen = f"cortinilla_{indice:02d}.png"
@@ -3151,8 +3295,16 @@ def principal():
         nuevas = len({(c["tipo"], c["id"]) for c in aprobados if (c["tipo"], c["id"]) not in usados})
         nuevas += (len(parte["lugar"].split(",")) > 1) + len(parte["banderas"])
         cantidad = max(1, min(round(largo / SEGUNDOS_POR_TOMA), max(nuevas, math.ceil(largo / 8))))
+        duraciones = None
         if parte.get("palabra"):
             cantidad = 1
+            if parte.get("sin_despedida"):
+                # Cuando ella empieza la despedida, sale la pantalla de "suscríbete"
+                n1, n2 = len(palabras_de(parte["sin_despedida"])), len(palabras_de(parte["texto"]))
+                antes_de = sum(len(palabras_de(p["texto"])) for p in partes[:indice])
+                primero = segundo(antes_de + n1) - cortes[indice] if segundo else largo * n1 / n2
+                if 1 < primero < largo - 1:
+                    cantidad, duraciones = 2, [primero, largo - primero]
         largo_cinta, comienzo_nota = 0, tiempo
         if seccion_de(parte) == "economia":
             largo_cinta = crear_cinta(valores_del_dia(), [p["titulo"] for p in partes[1:] if p is not parte and not p.get("palabra")
@@ -3164,10 +3316,12 @@ def principal():
         planeadas = {id(c) for c in plan.values() if isinstance(c, dict)}
         for k in range(cantidad):
             inicio = round(tiempo * FPS)
-            tiempo += largo / cantidad
+            tiempo += duraciones[k] if duraciones else largo / cantidad
             cuadros = max(1, round(tiempo * FPS) - inicio)
             tipo, archivo, capa_toma, credito = "foto", None, capa, ""
-            if parte.get("palabra"):
+            if parte.get("palabra") and k == 1:
+                archivo = tarjeta_suscribete("suscribete.jpg")
+            elif parte.get("palabra"):
                 archivo = tarjeta_palabra(parte["palabra"], parte["frase"], parte["autor"], "palabra.jpg")
             elif isinstance(plan.get(k), str):
                 archivo = plan[k]
@@ -3209,11 +3363,14 @@ def principal():
             numero += 1
         for toma, desde in por_armar:
             if parte.get("palabra"):
-                tomas.append(hacer_cortinilla(toma["numero"], toma["archivo"], toma["cuadros"], "palabra"))
+                tomas.append(hacer_cortinilla(toma["numero"], toma["archivo"], toma["cuadros"],
+                                              "suscribete" if toma["archivo"] == "suscribete.jpg" else "palabra"))
                 continue
             tomas.append(hacer_toma(**toma))
             if largo_cinta:
                 poner_cinta(tomas[-1], desde, toma["cuadros"], largo_cinta)
+            if indice in avisos:
+                poner_aviso(tomas[-1], toma["cuadros"], desde, *avisos[indice])
     with open("lista.txt", "w") as lista:
         for toma in tomas:
             lista.write(f"file '{toma}'\n")
