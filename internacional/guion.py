@@ -779,10 +779,11 @@ for n, x in enumerate(CITAS.split("\n")):
 lista_citas += de_economia
 # Una distinta cada día, en orden. Va 30 puestos adelante del nacional, para que no salga la misma
 primera = [x[0] for x in lista_citas].index("dominio propio")
+# Solo se nombra al autor, sin el libro, para que quede corta (el libro queda anotado en LIBROS)
 palabra, libro, cita = lista_citas[(primera + 30 + ahora.toordinal() - 739972) % len(lista_citas)]
 lineas_guion = [x.strip() for x in guion.split("\n") if x.strip()]
 if len(lineas_guion) > 2:
-    lineas_guion.insert(len(lineas_guion) - 1, f"La palabra del día es {palabra}. {LIBROS[libro]}: {cita}" + ("" if cita[-1] in "?!" else "."))
+    lineas_guion.insert(len(lineas_guion) - 1, f"La palabra del día es {palabra}. {LIBROS[libro].split(', en ')[0]}: {cita}" + ("" if cita[-1] in "?!" else "."))
     guion = "\n\n".join(lineas_guion)
 
 with open("guion.txt", "w", encoding="utf-8") as f:

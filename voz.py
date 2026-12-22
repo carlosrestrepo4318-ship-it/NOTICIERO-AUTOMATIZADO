@@ -18,9 +18,9 @@ ESTILO = ("presentadora de noticiero colombiana, clara, cálida y profesional, c
           "y sin afán lo que sigue")
 # La palabra del día la lee un compañero, con el mismo acento de ella
 VOZ_PALABRA = "Charon"
-ESTILO_PALABRA = ("periodista colombiano, voz de hombre profunda, natural y sencilla, con acento de Bogotá; lee ágil, al mismo ritmo "
+ESTILO_PALABRA = ("periodista colombiano, voz de hombre profunda, natural y sencilla, con acento de Bogotá; lee ágil y seguido, al mismo ritmo "
                   "de un noticiero, sin dramatizar, sin alargar las palabras y sin pausas largas; pronuncia completa cada palabra")
-RITMO_PALABRA = 15.0     # letras por segundo; ella va a unas 16. Si él lee más despacio, se acelera un poco sin cambiar el tono
+RITMO_PALABRA = 17.5     # letras por segundo, un poco más ágil que ella. Si él lee más despacio, se acelera sin cambiar el tono
 ESTILO_DESPEDIDA = ESTILO + "; se despide en tono calmado, cercano y elegante, sin afán y sin sonar a comercial"
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 CLAVE = os.environ["GEMINI_API_KEY"]

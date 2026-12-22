@@ -590,6 +590,8 @@ DE_FUTBOL = (r"\b(?:fc|cf|sc|ac|f c|football|futbol|soccer|vs?|versus|match|game
 
 
 def es_del_equipo(titulo, equipo):
+    if equipo.get("otro"):
+        return equipo["dicho"] in titulo and bool(re.search(r"\b(?:f1|formula|grand prix|gp|race|racing|team|equipo|20\d\d|tour|cycling|ciclismo|nba|game|match|v|vs)\b", titulo))
     return any(x in titulo and (" " in x or re.search(DE_FUTBOL, titulo.replace(x, " "))) for x in equipo["prueba"].split(";"))
 
 
@@ -619,7 +621,11 @@ def equipos_de(texto, p):
     for e in lista_de(p.get("equipos"), str)[:4]:
         nombre = " ".join(palabras_de(e))
         if len(nombre) > 3 and nombre in limpio and not any(nombre in x["dicho"] or x["dicho"] in nombre for _, x in lista):
-            agregar(limpio.index(nombre), nombre, e, nombre)
+            f1 = re.search(r"formula (?:uno|1|one)|\bf1\b|gran premio|escuderia", limpio)
+            antes = len(lista)
+            agregar(limpio.index(nombre), nombre, e + " Formula One" if f1 else e, nombre)
+            if len(lista) > antes and not re.search(r"futbol|gol(?:es)?\b|liga|delantero|copa", limpio):
+                lista[-1][1]["otro"] = "racing car on the track" if f1 else "team or athletes competing"
     # Los equipos primero y la liga o el torneo después
     return [x for _, x in sorted(lista, key=lambda y: (y[1]["buscar"] in LIGAS, y[0]))]
 
@@ -708,7 +714,7 @@ def armar_parte(texto, p, es_primera, es_ultima):
     equipos = equipos_de(texto, p) if str(p.get("seccion")).startswith("deportes") else []
     if equipos:
         # En deportes tienen que verse los equipos de los que se habla
-        escenas = [{"palabra": e["dicho"], "ver": f"{e['buscar']} football players in a match or training", "archivo": e["buscar"], "stock": "soccer match"}
+        escenas = [{"palabra": e["dicho"], "ver": f"{e['buscar']} {e.get('otro') or 'football players in a match or training'}", "archivo": e["buscar"], "stock": "soccer match"}
                    for e in equipos] + [x for x in escenas if not any(e["dicho"] in sin_tildes(str(x.get("palabra"))) for e in equipos)]
         escenas, protagonista = escenas[:8], False
     personas = [x for x in lista_de(p.get("personas")) if x.get("nombre")][:6]
@@ -761,8 +767,8 @@ def dividir_guion(guion):
         m = re.match(r"La palabra del día es ([^.]+)\.\s*(.*)", p["texto"], flags=re.S)
         if m:
             # "Como escribió Fulano, en Tal libro: la cita."
-            cita = re.match(r"Como (?:escribió|dice) (.+?), en (.+?): (.+)", m[2].strip(), flags=re.S)
-            autor = cita[1] + ", " + re.sub(r"^(?:el|su|sus) ", "", cita[2]) if cita else ""
+            cita = re.match(r"Como (?:escribió|dice) ([^:]+?)(?:, en ([^:]+?))?: (.+)", m[2].strip(), flags=re.S)
+            autor = cita[1] + (", " + re.sub(r"^(?:el|su|sus) ", "", cita[2]) if cita[2] else "") if cita else ""
             autor = autor[:1].upper() + autor[1:]
             p.update(titulo="La palabra del día: " + m[1].strip(), seccion="palabra", palabra=m[1].strip(),
                      frase=(cita[3] if cita else m[2]).strip(), autor=autor,
