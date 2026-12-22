@@ -258,7 +258,10 @@ luego los protagonistas, luego un detalle), que cambien al ritmo de lo que se cu
 Regla de oro: LO QUE SE NOMBRA, SE MUESTRA, en el momento en que se nombra, y del lugar del que se habla.
 Devuelve solo un JSON: {"partes": [ ... ]}, con un objeto por cada párrafo, en el mismo orden, con estas claves:
 "n": el número del párrafo.
-"titulo": titular corto en español, de máximo 7 palabras (para el saludo y la despedida, "NOTICIERO").
+"titulo": titular en español de 5 a 9 palabras que se entienda SOLO, sin oír la noticia: quién hizo o le pasó qué,
+con nombre y cargo o equipo si hace falta. Mal: "Indiana Fernández se suma a Argentina". Bien: "Indiana Fernández, nueva
+asistente de la selección argentina femenina". Con palabras propias, nunca igual al título del medio. Para el saludo y la
+despedida, "NOTICIERO".
 "seccion": una de estas: "saludo", "nacional", "internacional", "deportes_nacional", "deportes_internacional",
 "salud", "tecnologia", "farandula", "despedida".
 "pais": el país donde ocurre la noticia, en inglés ("Colombia" para el saludo, la despedida y toda noticia nacional).
@@ -287,9 +290,12 @@ surveillance room", "archivo": "agencia de inteligencia", "stock": "surveillance
 Valle; si es Alemania, Alemania. Nunca pidas presentadores, periodistas ni estudios de televisión.
 Sé MUY estricto y concreto: equipos con su nombre ("Real Betis jugadores", "Boyacá Chicó"), el ejército de ESE país
 ("Ejército Nacional de Colombia soldados"), nunca algo genérico cuando el párrafo da un nombre. Si habla de fútbol,
-en "stock" pon "soccer", nunca "football". Si hay heridos o muertos, muestra la atención: ambulancia, hospital, helicóptero
+en "stock" pon "soccer", nunca "football". Muestra también las ACCIONES: si habla de
+un ataque o incursión aérea, aviones militares; de un dron, un dron; de una captura, policías con capturados.
+Si hay heridos o muertos, muestra la atención: ambulancia, hospital, helicóptero
 de evacuación médica; nunca sangre, cuerpos, ni explosiones o fuego en lugar de las personas.
-"banderas": países que nombra el párrafo distintos de Colombia, máximo 2, los más importantes para la noticia:
+"banderas": TODOS los países que nombra el párrafo distintos de Colombia, máximo 4, en orden (si dice "China, Irán y
+Corea del Norte", van los tres):
 {"codigo": código de dos letras, "palabra": la palabra exacta donde se nombra}. Si no hay, [].
 "lugar": si es un hecho que pasó en un sitio concreto, ese sitio para un mapa, del más pequeño al más grande, por ejemplo
 "Silvia, Cauca, Colombia" o "San Salvador, El Salvador"; si no hay sitio claro o es solo un país, "".
@@ -319,7 +325,7 @@ def armar_parte(texto, p, es_primera, es_ultima):
             "palabras": [str(e.get("palabra") or "") for e in escenas],
             "archivo": [str(e.get("archivo") or "") for e in escenas],
             "busquedas": [str(e.get("stock") or e["ver"]) for e in escenas] or ["colombia"],
-            "banderas": [b for b in lista_de(p.get("banderas")) if re.fullmatch(r"[A-Za-z]{2}", str(b.get("codigo")))][:2],
+            "banderas": [b for b in lista_de(p.get("banderas")) if re.fullmatch(r"[A-Za-z]{2}", str(b.get("codigo")))][:4],
             "lugar": str(p.get("lugar") or ""), "neutras": neutras_del_pais(pais)}
 
 
@@ -1585,6 +1591,11 @@ def material_de_toma(numero, aprobados, parte, k):
                     break
     global ultimo_credito
     ultimo_credito = ""
+    if es_colombia(parte["pais"]):
+        bandera = toma_bandera("co", f"material_{numero:03d}_bandera.jpg")
+        if bandera:
+            print(f"Toma {numero}: sin foto segura de Colombia, va la bandera")
+            return "foto", bandera
     print(f"Toma {numero}: sin material, va fondo azul")
     return "color", None
 
@@ -2093,7 +2104,7 @@ def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_sua
         entrada = ["-f", "lavfi", "-i", f"color=c=0x0b2447:s={ANCHO}x{ALTO}:r={FPS}"]
         filtro = "[0:v]setsar=1[b];" + final
     comando = (["ffmpeg", "-y", "-loglevel", "error"] + entrada +
-               ["-i", capa, "-filter_complex", filtro, "-map", "[v]", "-an",
+               ["-loop", "1", "-framerate", str(FPS), "-i", capa, "-filter_complex", filtro, "-map", "[v]", "-an",
                 "-frames:v", str(cuadros), "-r", str(FPS),
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", salida])
     try:
@@ -2234,7 +2245,7 @@ def marco_vertical(titulo, seccion, fecha, nombre):
     img = Image.new("RGBA", (1080, 1920))
     d = ImageDraw.Draw(img)
     for y in range(1920):
-        d.line([(0, y), (1080, y)], fill=tuple(int(a + (b - a) * y / 1920) for a, b in zip((20, 46, 96), AZUL_NOCHE)))
+        d.line([(0, y), (1080, y)], fill=tuple(int(a + (b - a) * y / 1920) for a, b in zip((22, 52, 112), (14, 36, 84))))
 
     def f(tipo, tam):
         return ImageFont.truetype(ruta_fuente(tipo), tam)
@@ -2332,8 +2343,10 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
         else:
             entrada = ["-f", "lavfi", "-i", f"color=c=0x0b2447:s={ancho}x{alto}:r={FPS}"]
             base = "[0:v]setsar=1[b];"
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + entrada + ["-i", encima, "-filter_complex",
-                        base + "[b][1:v]overlay=0:0,format=yuv420p[v]", "-map", "[v]", "-an", "-frames:v", str(t["cuadros"]),
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + entrada + ["-loop", "1", "-framerate", str(FPS), "-i", encima, "-filter_complex",
+                        # Todas las tomas salen con el mismo tipo de color: si cambia a mitad, se cae el marco
+                        base + "[b][1:v]overlay=0:0,scale=out_range=tv,format=yuv420p,setparams=range=tv:"
+                        "color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]", "-map", "[v]", "-an", "-frames:v", str(t["cuadros"]),
                         "-r", str(FPS), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", salida], check=True, timeout=240)
         piezas.append(salida)
     with open(f"v_{indice:02d}.txt", "w") as lista:
@@ -2343,8 +2356,8 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
     nombre = "-".join(palabras_de(parte["titulo"]))[:50]
     salida = f"clips/{indice:02d}_{nombre}.mp4"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", f"v_{indice:02d}.txt",
-                    "-i", f"marco_{indice:02d}.png", "-i", voz, "-filter_complex",
-                    f"[0:v]pad=1080:1920:0:{arriba}[p];[p][1:v]overlay=0:0,ass=sub_{indice:02d}.ass,format=yuv420p[v];"
+                    "-loop", "1", "-framerate", str(FPS), "-i", f"marco_{indice:02d}.png", "-i", voz, "-filter_complex",
+                    f"[0:v]pad=1080:1920:0:{arriba}[p];[p][1:v]overlay=0:0:shortest=1,ass=sub_{indice:02d}.ass,format=yuv420p[v];"
                     f"[2:a]apad=pad_dur=0.4[a]", "-map", "[v]", "-map", "[a]", "-t", f"{largo + 0.3:.2f}",
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "aac", "-b:a", "160k",
                     "-movflags", "+faststart", salida], check=True, timeout=600)
