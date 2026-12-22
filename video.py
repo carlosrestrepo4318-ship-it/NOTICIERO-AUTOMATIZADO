@@ -265,8 +265,12 @@ despedida, "NOTICIERO".
 "seccion": una de estas: "saludo", "nacional", "internacional", "deportes_nacional", "deportes_internacional",
 "salud", "tecnologia", "farandula", "despedida".
 "pais": el país donde ocurre la noticia, en inglés ("Colombia" para el saludo, la despedida y toda noticia nacional).
-"gancho": solo para el saludo: piensa como director de noticias: frase de 3 a 5 palabras para la miniatura, que
-haga que la gente quiera abrir el video, sobre la noticia más fuerte de las que se anuncian, que dé curiosidad y sea verdad, sin exagerar ("ATRAPADOS EN EL FUEGO CRUZADO").
+"miniatura": solo para el saludo: {"ver": frase corta en inglés de la foto más fuerte para la noticia principal, con
+personas o vehículos en acción y el país, como "colombian army soldiers with rifles in the jungle"; nunca fuego, humo ni
+paisajes solos, "archivo": búsqueda en español para Wikimedia Commons con nombre propio, como "Ejército Nacional de Colombia
+soldados", "stock": 2 palabras en inglés, "lugar": dónde pasó en máximo 3 palabras, como "SEGOVIA, ANTIOQUIA"}.
+"gancho": solo para el saludo: piensa como director de noticias: frase de 3 a 6 palabras que diga QUÉ pasó y A QUIÉN (el lugar va aparte), para la miniatura, que
+haga que la gente quiera abrir el video, sobre la noticia más fuerte de las que se anuncian, que dé curiosidad y sea verdad, sin exagerar ("DRONES ATACAN A MILITARES", "TRES SOLDADOS HERIDOS").
 "titulares": solo para el saludo, la lista de los titulares que anuncia, en orden, de máximo 8 palabras cada uno.
 "personas": TODAS las personas que nombra el párrafo con nombre y apellido (o nombre artístico), en orden. Cada una es
 {"nombre": tal como está escrito, "cargo": su cargo u oficio en máximo 6 palabras según el texto,
@@ -305,6 +309,35 @@ PÁRRAFOS:
 """
 
 
+INSTRUCCIONES_TITULARES = """Eres el jefe de redacción de un noticiero colombiano. Revisa cada titular como si lo leyera
+alguien que NO ha oído la noticia. Tiene que quedar claro QUIÉN es (cargo, equipo u oficio si no es famosísimo), QUÉ pasó y,
+si importa, DÓNDE. Si alguien puede preguntar "¿quién?", "¿a qué?" o "¿dónde?", está mal y lo escribes de nuevo.
+Mal: "Indiana Fernández se suma a Argentina" (¿a qué se suma?). Bien: "Indiana Fernández, nueva asistente de la selección
+argentina femenina". Mal: "Ataque con drones y explosivos" (¿dónde, a quién?). Bien: "Drones atacan a militares en Segovia,
+Antioquia". De 5 a 10 palabras, con palabras propias: no puede quedar igual ni casi igual al TÍTULO DEL MEDIO. Usa solo
+datos que estén en la NOTICIA. Si el titular ya está bien, repítelo igual.
+Devuelve solo un JSON: {"titulares": [{"n": número, "titular": "..."}]}, con todos.
+
+"""
+
+
+def escena_aerea(texto, escenas, pais):
+    # Si hubo un ataque por aire tiene que verse un avión, un helicóptero o un dron, aunque la IA lo olvide
+    plano = sin_tildes(texto)
+    if not re.search(r"\b(ataque|incursion|irrupcion|bombarde|operacion|ofensiva|atac)", plano):
+        return escenas
+    for clave, visto, ver, archivo, stock in (
+            (r"\b(dron|drones)\b", "drone", "military drone flying", "dron militar", "drone flying"),
+            (r"\bhelicopteros?\b", "helicopter", "military helicopter flying", "helicóptero militar", "military helicopter"),
+            (r"\b(aere[oa]s?|bombarde\w*|aviones|cazas)\b", "aircraft|plane|jet|bomber|fighter",
+             "military aircraft flying", "avión Fuerza Aérea", "military aircraft")):
+        nombrado = re.search(clave, plano)
+        if nombrado and not any(re.search(visto, str(e["ver"]).lower()) for e in escenas):
+            propio = archivo + (" Colombia" if pais.lower() == "colombia" else "")
+            escenas = [{"palabra": nombrado.group(0), "ver": ver, "archivo": propio, "stock": stock}] + escenas
+    return escenas[:8]
+
+
 def lista_de(valor, tipo=dict):
     return [v for v in valor if isinstance(v, tipo)] if isinstance(valor, list) else []
 
@@ -312,10 +345,12 @@ def lista_de(valor, tipo=dict):
 def armar_parte(texto, p, es_primera, es_ultima):
     pais = str(p.get("pais") or "Colombia")
     escenas = [e for e in lista_de(p.get("escenas")) if e.get("ver")][:8]
+    escenas = escena_aerea(texto, escenas, pais)
     personas = [x for x in lista_de(p.get("personas")) if x.get("nombre")][:6]
     seccion = str(p.get("seccion") or ("saludo" if es_primera else "despedida" if es_ultima else ""))
     return {"titulo": str(p.get("titulo") or "NOTICIERO"), "texto": texto, "pais": pais, "seccion": seccion,
             "gancho": str(p.get("gancho") or ""),
+            "miniatura": p.get("miniatura") if isinstance(p.get("miniatura"), dict) else {},
             "titulares": [str(t) for t in lista_de(p.get("titulares"), str)][:5],
             "personajes": [str(x["nombre"]) for x in personas],
             "cargos": {str(x["nombre"]): str(x.get("cargo") or "") for x in personas},
@@ -356,7 +391,51 @@ def dividir_guion(guion):
     for n, texto in enumerate(parrafos, 1):
         p = datos.get(n) or {"titulo": " ".join(texto.split()[:7]) if 1 < n < len(parrafos) else "NOTICIERO"}
         partes.append(armar_parte(texto, p, n == 1, n == len(parrafos)))
+    corregir_titulares(partes)
     return partes
+
+
+def titulos_originales(partes):
+    # El título con que cada medio publicó la noticia, para no copiarlo
+    try:
+        with open("fuentes.json", encoding="utf-8") as f:
+            lista = json.load(f)
+        return [next((str(x.get("titulo") or "") for x in lista if x.get("inicio")
+                      and p["texto"].startswith(x["inicio"][:50])), "") for p in partes]
+    except Exception:
+        pass
+    return [""] * len(partes)
+
+
+def se_parece(a, b):
+    # Verdadero si un titular es casi igual a otro
+    import difflib
+    x, y = palabras_de(a), palabras_de(b)
+    if not x or not y:
+        return False
+    return difflib.SequenceMatcher(None, x, y).ratio() > 0.7
+
+
+def corregir_titulares(partes):
+    # Segunda lectura de TODOS los titulares: que se entiendan solos y no sean copia del medio
+    originales = titulos_originales(partes)
+    fichas = [f'[{n}] TITULAR: {p["titulo"]}\nTÍTULO DEL MEDIO: {originales[n] or "no se sabe"}\nNOTICIA: {p["texto"]}'
+              for n, p in enumerate(partes) if 0 < n < len(partes) - 1]
+    try:
+        pedido = INSTRUCCIONES_TITULARES + "\n\n".join(fichas)
+        respuesta = preguntar_gemini([{"text": pedido}], vueltas=2) or (preguntar_groq(pedido) if GROQ else None) or {}
+        lista = respuesta.get("titulares") if isinstance(respuesta, dict) else respuesta
+        for x in lista_de(lista):
+            n, nuevo = str(x.get("n")), str(x.get("titular") or "").strip(' ".')
+            if n.isdigit() and 0 < int(n) < len(partes) - 1 and 4 <= len(nuevo.split()) <= 12:
+                if nuevo != partes[int(n)]["titulo"] and not se_parece(nuevo, originales[int(n)]):
+                    print(f"Titular: '{partes[int(n)]['titulo']}' -> '{nuevo}'")
+                    partes[int(n)]["titulo"] = nuevo
+    except Exception as error:
+        print("No pude repasar los titulares:", type(error).__name__, str(error)[:150])
+    for n, p in enumerate(partes):
+        if se_parece(p["titulo"], originales[n]):
+            print("OJO: titular muy parecido al del medio:", p["titulo"])
 
 
 def silencios():
@@ -1277,6 +1356,20 @@ def foto_sirve(archivo):
         return False
 
 
+huellas_usadas = []
+
+
+def ya_salio(archivo):
+    # La misma foto puede venir de dos sitios con otro nombre o tamaño: se compara el dibujo
+    with Image.open(archivo) as foto:
+        chica = list(foto.convert("L").resize((17, 16), Image.LANCZOS).tobytes())
+    huella = [chica[f * 17 + x] > chica[f * 17 + x + 1] for f in range(16) for x in range(16)]
+    if any(sum(a != b for a, b in zip(huella, otra)) <= 22 for otra in huellas_usadas):
+        return True
+    huellas_usadas.append(huella)
+    return False
+
+
 def bajar(numero, c):
     global ultimo_credito
     ultimo_credito = c.get("credito", "")
@@ -1286,6 +1379,9 @@ def bajar(numero, c):
         archivo = descargar(c["enlace"], f"material_{numero:03d}{extension}")
         if archivo and (not video_sirve(archivo) if c["tipo"] == "video" else not foto_sirve(archivo)):
             print("Archivo dañado, uso otro:", c["id"])
+            archivo = None
+        elif archivo and c["tipo"] == "foto" and ya_salio(archivo):
+            print("Esa foto ya salió, uso otra:", c["id"])
             archivo = None
     except Exception as error:
         print("No sirvió", c["id"], type(error).__name__)
@@ -1332,7 +1428,7 @@ def pedazo_de_mapa(lat, lon, z, ancho, alto):
     return lienzo
 
 
-def crear_mapa(lugar, nombre):
+def crear_mapa(lugar, nombre, letrero=True):
     # Mapa del sitio de la noticia, con un punto rojo, y un recuadro con el país
     global mapas_hechos
     partes_lugar = [p.strip() for p in lugar.split(",") if p.strip()]
@@ -1359,10 +1455,11 @@ def crear_mapa(lugar, nombre):
         titulo, resto = partes_lugar[desde].upper(), ", ".join(partes_lugar[desde + 1:])
         w = max(d.textlength(titulo, font=f1), d.textlength(resto, font=f2)) + 60
         x = 1040 if 1040 + w < 1880 else 1880 - w
-        d.rectangle([x, 390, x + w, 520], fill=(*AZUL_NOCHE, 235))
-        d.rectangle([x, 390, x + 8, 520], fill=ROJO)
-        d.text((x + 30, 396), titulo, font=f1, fill=BLANCO)
-        d.text((x + 32, 470), resto, font=f2, fill=GRIS_CLARO)
+        if letrero:
+            d.rectangle([x, 390, x + w, 520], fill=(*AZUL_NOCHE, 235))
+            d.rectangle([x, 390, x + 8, 520], fill=ROJO)
+            d.text((x + 30, 396), titulo, font=f1, fill=BLANCO)
+            d.text((x + 32, 470), resto, font=f2, fill=GRIS_CLARO)
         pais = buscar_lugar(partes_lugar[-1])
         if pais and z > 5:
             zp = max(2, min(6, int(math.log2(360 / max(pais[2], 1) * 400 / 256))))
@@ -1574,30 +1671,51 @@ def material_de_toma(numero, aprobados, parte, k):
                 if archivo:
                     print(f"Toma {numero}: {tipo} aprobado")
                     return tipo, archivo
-    if aprobados:
-        c = aprobados[k % len(aprobados)]
-        archivo = bajar(numero, c)
-        if archivo:
-            print(f"Toma {numero}: {c['tipo']} aprobado repetido")
-            return c["tipo"], archivo
-    for termino in parte["neutras"] + neutras_del_pais(parte["pais"]):
-        for tipo in orden:
-            for c in candidatos(tipo, termino):
-                if (c["tipo"], c["id"]) not in usados and es_del_lugar(c, parte):
-                    archivo = bajar(numero, c)
-                    if archivo:
-                        print(f"Toma {numero}: {tipo} del país de '{termino}'")
-                        return tipo, archivo
-                    break
+    return "color", None
+
+
+def tarjeta_frase(frase, nombre):
+    # Cuando ya no quedan fotos nuevas, en vez de repetir una sale en grande lo que se está diciendo
     global ultimo_credito
     ultimo_credito = ""
-    if es_colombia(parte["pais"]):
-        bandera = toma_bandera("co", f"material_{numero:03d}_bandera.jpg")
-        if bandera:
-            print(f"Toma {numero}: sin foto segura de Colombia, va la bandera")
-            return "foto", bandera
-    print(f"Toma {numero}: sin material, va fondo azul")
-    return "color", None
+    img = Image.new("RGB", (ANCHO, ALTO), AZUL_NOCHE)
+    d = ImageDraw.Draw(img)
+    for y in range(ALTO):
+        d.line([(0, y), (ANCHO, y)], fill=tuple(int(a + (b - a) * y / ALTO) for a, b in zip((28, 62, 124), (10, 24, 58))))
+    d.polygon([(1500, 0), (ANCHO, 0), (ANCHO, ALTO), (1250, ALTO)], fill=(20, 46, 98))
+    d.rectangle([150, 150, 164, 700], fill=ROJO)
+    tam = 84
+    while tam > 40:
+        f = ImageFont.truetype(ruta_fuente("titular"), tam)
+        lineas = partir(d, frase, f, 1500, 20)
+        if len(lineas) * tam * 1.25 <= 540:
+            break
+        tam -= 4
+    y = 150 + (550 - len(lineas) * tam * 1.25) / 2
+    for linea in lineas:
+        d.text((210, y), linea, font=f, fill=BLANCO)
+        y += tam * 1.25
+    img.save(nombre, quality=95)
+    return nombre
+
+
+def frase_en(parte, proporcion):
+    # La frase (o pedazo de frase) que se oye en ese punto de la noticia
+    pedazos, llevo = [], 0
+    texto = parte.get("sin_despedida") or parte["texto"]
+    for f in re.split(r"(?<=[.!?;])\s+", texto.strip()):
+        while len(f) > 130 and ", " in f[40:]:
+            corte = f.index(", ", 40)
+            pedazos.append(f[:corte + 1])
+            f = f[corte + 2:]
+        pedazos.append(f)
+    total = sum(len(f) for f in pedazos)
+    for f in pedazos:
+        llevo += len(f)
+        if llevo >= proporcion * total:
+            break
+    f = f.strip(" ,;")
+    return f[:1].upper() + f[1:]
 
 
 # ---------------- GRÁFICA DEL NOTICIERO ----------------
@@ -1833,7 +1951,6 @@ def cortinilla(titulo, fecha, nombre, seccion="general"):
 
 
 # ---------------- ÍCONOS ANIMADOS DE LA CORTINILLA ----------------
-import math
 
 ETIQUETAS = {"nacional": "NACIONAL", "internacional": "INTERNACIONAL", "deportes": "DEPORTES",
              "deportes_nacional": "DEPORTES", "deportes_internacional": "DEPORTES",
@@ -2222,13 +2339,17 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
         # Una persona solo si ese titular la nombra
         lista = [c for c in lista if not c.get("persona") or palabras_de(c["persona"])[-1] in palabras_de(titular)] or lista
         libres = [c for c in lista if (c["tipo"], c["id"]) not in usados]
-        for c in reversed(libres or lista):
+        for c in libres[:1] if len(libres) > 1 else []:
             archivo = bajar(900 + i, c)
             if archivo:
                 tipo = c["tipo"]
-                break
+        if not archivo and cual and partes[cual]["lugar"]:
+            archivo = crear_mapa(partes[cual]["lugar"], f"titular_mapa_{i}.jpg")
+            tipo = "foto" if archivo else tipo
+        if not archivo:
+            tipo, archivo = "foto", tarjeta_frase(titular, f"titular_frase_{i}.jpg")
         print(f"Titular '{titulo}': imagen de la noticia {cual}, {tipo}")
-        if archivo and ultimo_credito:
+        if archivo.startswith("material_") and ultimo_credito:
             capa = con_credito(capa, ultimo_credito, f"titular_{i}c.png")
         tomas.append(hacer_toma(numero + 1 + i, tipo, archivo, marcas[i + 1] - marcas[i], capa,
                                 entra_suave=True, sale_suave=(i == len(titulares) - 1)))
@@ -2392,55 +2513,115 @@ def hacer_clips(partes, registros, voces, cortes, segundo, fecha):
     print("Clips verticales listos:", hechos)
 
 
+def foto_de_miniatura(partes, cual, registros):
+    # Busca una foto fuerte solo para la miniatura; si no hay, usa la mejor de la noticia
+    pedido, noticia = partes[0].get("miniatura") or {}, partes[cual]
+    if pedido.get("ver"):
+        vistos, lista = set(), []
+        ficha = {**noticia, "titulo": "MINIATURA", "escenas": [str(pedido["ver"])], "palabras": [""],
+                 "archivo": [str(pedido.get("archivo") or "")], "busquedas": [str(pedido.get("stock") or pedido["ver"])]}
+        antes = set(usados)
+        usados.clear()  # la miniatura sí puede llevar una foto que sale en el video
+        try:
+            palabras_busqueda = str(pedido.get("archivo") or "").split()
+            while len(palabras_busqueda) >= 2 and len(lista) < 6:
+                lista += buscar_fotos([" ".join(palabras_busqueda)], vistos, 8, ("wiki",))
+                palabras_busqueda = palabras_busqueda[:-1]
+            lista += buscar_fotos(ficha["busquedas"] + [f"{noticia['pais']} {ficha['busquedas'][0]}"], vistos, 6,
+                                  ("foto", "pexels"))
+            for c in revisar_fotos(ficha, [{**x, "origen": 0} for x in lista if x["tipo"] == "foto"])[:4]:
+                archivo = descargar(c["enlace"], "miniatura_foto.jpg")
+                if archivo and foto_sirve(archivo):
+                    return Image.open(archivo).convert("RGB"), c.get("credito", "")
+        finally:
+            usados.clear()
+            usados.update(antes)
+    propias = [t for t in registros.get(cual, []) if t["tipo"] == "foto" and t["archivo"]
+               and t["archivo"].startswith("material_")]
+    if propias:
+        mejor = max(propias, key=lambda t: bool(t["persona"]))
+        return Image.open(mejor["archivo"]).convert("RGB"), mejor["credito"]
+    return None, ""
+
+
 def hacer_miniatura(partes, registros, fecha):
-    # Miniatura para YouTube: la foto de la noticia más fuerte y una frase corta con gancho
+    # Miniatura para YouTube: foto fuerte, gancho enorme, y el lugar con su mapa
     try:
+        from PIL import ImageEnhance
         saludo = partes[0]
         cual = noticia_del_titular((saludo.get("titulares") or [partes[1]["titulo"]])[0], partes, set()) or 1
-        fotos = [t for t in registros.get(cual, []) if t["archivo"] and t["tipo"] == "foto"
-                 and not t["archivo"].startswith(("mapa_", "bandera_", "ficha_"))]
-        videos = [t for t in registros.get(cual, []) if t["archivo"] and t["tipo"] == "video"]
-        if fotos:
-            foto = Image.open(max(fotos, key=lambda t: bool(t["persona"]))["archivo"]).convert("RGB")
-        elif videos:
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", "1", "-i", videos[0]["archivo"],
-                            "-frames:v", "1", "miniatura_base.jpg"], check=True)
-            foto = Image.open("miniatura_base.jpg").convert("RGB")
-        else:
-            foto = Image.new("RGB", (1280, 720), (24, 52, 104))
-        escala = max(1280 / foto.width, 720 / foto.height)
-        foto = foto.resize((math.ceil(foto.width * escala), math.ceil(foto.height * escala)), Image.LANCZOS)
-        x, y = (foto.width - 1280) // 2, (foto.height - 720) // 4
-        from PIL import ImageEnhance
-        img = ImageEnhance.Color(ImageEnhance.Contrast(foto.crop((x, y, x + 1280, y + 720))).enhance(1.12)).enhance(1.25)
-        sombra_m = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
-        d = ImageDraw.Draw(sombra_m)
-        for k in range(480):
-            d.line([(0, 240 + k), (1280, 240 + k)], fill=(4, 8, 22, int(235 * (k / 480) ** 1.1)))
-        img = Image.alpha_composite(img.convert("RGBA"), sombra_m)
+        foto, credito = foto_de_miniatura(partes, cual, registros)
+        W, H = 1280, 720
+        img = Image.new("RGB", (W, H), (16, 40, 96))
+        if foto is None and partes[cual]["lugar"]:
+            mapa = crear_mapa(partes[cual]["lugar"], "miniatura_fondo.jpg")
+            foto = Image.open(mapa).convert("RGB") if mapa else None
+        if foto is not None:
+            e = max(W / foto.width, H / foto.height)
+            foto = foto.resize((math.ceil(foto.width * e), math.ceil(foto.height * e)), Image.LANCZOS)
+            x, y = (foto.width - W) // 2, (foto.height - H) // 4
+            foto = foto.crop((x, y, x + W, y + H))
+            foto = ImageEnhance.Brightness(ImageEnhance.Color(ImageEnhance.Contrast(foto).enhance(1.25)).enhance(1.45)).enhance(1.06)
+            img.paste(foto, (0, 0))
+        img = img.convert("RGBA")
+        # La foto queda limpia arriba; abajo, bloques de color fuerte con el gancho
+        texto = (saludo.get("gancho") or partes[cual]["titulo"]).upper().strip(' ."¡!')
         d = ImageDraw.Draw(img)
-        texto = (saludo.get("gancho") or partes[cual]["titulo"]).upper().strip(' ."')
-        tam = 128
-        while tam > 60:
+        tam = 150
+        while tam > 58:
             f = ImageFont.truetype(ruta_fuente("titular"), tam)
-            lineas = partir(d, texto, f, 1180, 9)
-            if len(lineas) <= 2 and max(d.textlength(li, font=f) for li in lineas) <= 1180:
+            lineas = partir(d, texto, f, 1150, 9)
+            if len(lineas) <= 2 and max(d.textlength(li, font=f) for li in lineas) <= 1150:
                 break
-            tam -= 6
-        y = 690 - len(lineas) * tam * 1.1
+            tam -= 4
+        alto_linea = int(tam * 1.18)
+        y = H - 34 - len(lineas) * (alto_linea + 8)
+        capa = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        dc = ImageDraw.Draw(capa)
+        cajas = []
         for n, linea in enumerate(lineas):
-            d.text((48, y), linea, font=f, fill=(255, 214, 10) if n == len(lineas) - 1 else BLANCO,
-                   stroke_width=8, stroke_fill=(6, 10, 24))
-            y += tam * 1.1
-        fm = ImageFont.truetype(ruta_fuente("titular"), 40)
+            w = d.textlength(linea, font=f)
+            cajas.append((linea, 30, y, w, n))
+            dc.polygon([(42, y + 12), (30 + w + 92, y + 12), (30 + w + 60, y + alto_linea + 12), (42, y + alto_linea + 12)],
+                       fill=(0, 0, 0, 150))
+            y += alto_linea + 8
+        img.alpha_composite(capa.filter(ImageFilter.GaussianBlur(8)))
+        d = ImageDraw.Draw(img)
+        for linea, x, y, w, n in cajas:
+            amarillo = n == len(cajas) - 1
+            d.polygon([(x, y), (x + w + 84, y), (x + w + 50, y + alto_linea), (x, y + alto_linea)],
+                      fill=(255, 212, 0) if amarillo else ROJO)
+            d.text((x + 26, y + alto_linea * 0.04), linea, font=f, fill=(10, 14, 30) if amarillo else BLANCO)
+        # Lugar, encima del gancho
+        lugar = str((saludo.get("miniatura") or {}).get("lugar") or ", ".join(partes[cual]["lugar"].split(",")[:2])).upper().strip()
+        if lugar:
+            fl = ImageFont.truetype(ruta_fuente("titular"), 50)
+            y = cajas[0][2] - 78
+            w = d.textlength(lugar, font=fl)
+            d.rectangle([30, y, 30 + w + 96, y + 68], fill=(8, 18, 48))
+            d.ellipse([50, y + 15, 82, y + 47], fill=ROJO)
+            d.polygon([(52, y + 38), (80, y + 38), (66, y + 60)], fill=ROJO)
+            d.ellipse([59, y + 24, 73, y + 38], fill=BLANCO)
+            d.text((100, y + 4), lugar, font=fl, fill=BLANCO)
+        # Mapa redondo arriba a la derecha
+        mapa = crear_mapa(partes[cual]["lugar"], "miniatura_mapa.jpg", letrero=False) if partes[cual]["lugar"] and foto is not None else None
+        if mapa:
+            m = Image.open(mapa).convert("RGB").crop((690, 210, 1230, 750)).resize((230, 230), Image.LANCZOS)
+            redondo = Image.new("L", (460, 460), 0)
+            ImageDraw.Draw(redondo).ellipse([0, 0, 459, 459], fill=255)
+            d.ellipse([W - 266, 18, W - 18, 266], fill=(255, 212, 0))
+            img.paste(m, (W - 257, 27), redondo.resize((230, 230), Image.LANCZOS))
+        d = ImageDraw.Draw(img)
+        fm = ImageFont.truetype(ruta_fuente("titular"), 34)
         w = d.textlength("BÚHO NOTICIAS", font=fm)
-        d.rectangle([40, 36, 40 + w + 44, 102], fill=ROJO)
-        d.text((62, 43), "BÚHO NOTICIAS", font=fm, fill=BLANCO)
-        ff = ImageFont.truetype(ruta_fuente("marca"), 28)
-        d.rectangle([40, 102, 40 + d.textlength(fecha, font=ff) + 44, 150], fill=(*AZUL_NOCHE, 235))
-        d.text((62, 108), fecha, font=ff, fill=BLANCO)
-        img.convert("RGB").save("miniatura.jpg", quality=92)
-        print("Miniatura lista:", texto)
+        d.rectangle([24, 24, 24 + w + 36, 78], fill=(8, 18, 48))
+        d.rectangle([24, 24, 32, 78], fill=ROJO)
+        d.text((46, 30), "BÚHO NOTICIAS", font=fm, fill=BLANCO)
+        d.rectangle([0, 0, W - 1, H - 1], outline=(255, 212, 0), width=10)
+        img.convert("RGB").save("miniatura.jpg", quality=93)
+        if credito and credito not in creditos:
+            creditos.append(credito)
+        print("Miniatura lista:", texto, "|", lugar)
     except Exception as error:
         print("No pude hacer la miniatura:", type(error).__name__, str(error)[:200])
 
@@ -2641,10 +2822,11 @@ def principal():
         nombre_voz, largo = voces[indice]
         aprobados = materiales[indice]
         audios.append(nombre_voz)
-        cantidad = max(1, round(largo / SEGUNDOS_POR_TOMA))
-        # Si hay poco material, menos tomas y más largas (máximo 14 s cada una) en vez de repetir
-        cantidad = max(1, min(cantidad, max(len(aprobados) + bool(parte["lugar"]) + len(parte["banderas"]) + len(parte["personajes"]) // 2,
-                                              math.ceil(largo / 7))))
+        # Tantas tomas como imágenes distintas haya: ninguna se repite
+        nuevas = len({(c["tipo"], c["id"]) for c in aprobados if (c["tipo"], c["id"]) not in usados})
+        nuevas += (len(parte["lugar"].split(",")) > 1) + len(parte["banderas"])
+        cantidad = max(1, min(round(largo / SEGUNDOS_POR_TOMA), max(nuevas, math.ceil(largo / 8))))
+        frases_usadas = set()
         antes = sum(len(palabras_de(p["texto"])) for p in partes[:indice])
         plan = planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, cortes[indice], largo)
         planeadas = {id(c) for c in plan.values() if isinstance(c, dict)}
@@ -2667,8 +2849,15 @@ def principal():
             if not archivo:
                 # Las fotos de personas solo salen con su letrero y cuando las nombran
                 otras = [c for c in aprobados if id(c) not in planeadas and not parte.get("cargos", {}).get(c.get("persona"))]
-                tipo, archivo = material_de_toma(numero, otras or aprobados, parte, k)
+                tipo, archivo = material_de_toma(numero, otras, parte, k)
                 credito = ultimo_credito
+                if not archivo:
+                    frase = frase_en(parte, (k + 0.5) / cantidad)
+                    if frase in frases_usadas:
+                        frase = parte["titulo"]
+                    frases_usadas.add(frase)
+                    print(f"Toma {numero}: no quedan fotos nuevas, va la frase en grande")
+                    tipo, archivo, credito = "foto", tarjeta_frase(frase, f"frase_{numero:03d}.jpg"), ""
             quien = plan[k].get("persona") if isinstance(plan.get(k), dict) else ""
             registros.setdefault(indice, []).append(
                 {"tipo": tipo, "archivo": archivo, "cuadros": cuadros, "credito": credito if archivo else "",
