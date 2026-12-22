@@ -309,7 +309,7 @@ estadounidense, "United States Air Force aircraft"; si es colombiano, "Fuerza A�
 Los MISILES y DRONES también, con su país en "ver" y su nombre en "archivo": iraní = "Iran ballistic missile", "Shahed drone"; estadounidense =
 "Tomahawk missile launch", "MQ-9 Reaper"; ruso = "Iskander missile". Todo REAL: nunca dibujos, juguetes, maquetas ni imágenes de computador.
 Si habla de una guerra, muestra ESA guerra (Ucrania = "war in Ukraine damaged buildings", "archivo": "Russian invasion of Ukraine").
-Muestra SIEMPRE lo que se nombra, sin cambiarlo por algo parecido: enfermeras = enfermeras, hospital = hospital, bomberos = bomberos.
+Muestra SIEMPRE lo que se nombra, sin cambiarlo por algo parecido: ganado = vacas ("cattle herd grazing", "archivo": "ganado vacuno"), enfermeras = enfermeras, hospital = hospital, bomberos = bomberos.
 Si hay heridos o muertos, muestra la atención: ambulancia, hospital, helicóptero
 de evacuación médica; nunca sangre, cuerpos, ni explosiones o fuego en lugar de las personas.
 "banderas": TODOS los países que nombra el párrafo distintos de Colombia, máximo 4, en orden (si dice "China, Irán y
@@ -1205,11 +1205,18 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                               (r"airliner|passenger plane|passenger airplane", r"military|fighter|bomber", "a military fighter jet")):
             if re.search(si, dicho) and not re.search(no, dicho):
                 evitar.append(malo_)
+        # Un noticiero serio no lleva animales haciendo caras
+        evitar += ["a funny animal sticking its tongue out", "a funny close-up of an animal face", "a cute pet posing"]
+        if not re.search(r"donkey|mule", dicho):
+            evitar.append("a donkey")
         # La especie exacta: un oso polar no es un oso pardo
         for si, otras in ((r"polar bear", ["a brown bear", "a grizzly bear", "a black bear"]), (r"spectacled bear", ["a polar bear", "a grizzly bear"]),
                           (r"brown bear|grizzly", ["a polar bear", "a panda"]), (r"jaguar", ["a lion", "a tiger", "a jaguar car"]),
                           (r"\btiger", ["a lion", "a leopard"]), (r"\blion", ["a tiger", "a leopard"]), (r"whale", ["a dolphin", "a shark"]),
-                          (r"dolphin", ["a whale", "a shark"]), (r"wol(?:f|ves)", ["a pet dog"]), (r"sea turtle", ["a land tortoise"])):
+                          (r"dolphin", ["a whale", "a shark"]), (r"wol(?:f|ves)", ["a pet dog"]), (r"sea turtle", ["a land tortoise"]),
+                          (r"cattle|\bcows?\b|livestock|\bbulls?\b|calf|calves", ["a donkey", "a horse", "a goat", "a llama"]),
+                          (r"sheep|lambs?", ["a goat", "a donkey", "a dog"]), (r"\bhorses?\b", ["a donkey", "a zebra"]),
+                          (r"\bpigs?\b", ["a wild boar", "a dog"]), (r"chickens?|poultry|\bhens?\b", ["a duck", "a parrot"])):
             if re.search(si, dicho) and not any(re.search(o.split(" ", 1)[1], dicho) for o in otras):
                 evitar += otras
         if es_colombia(parte["pais"]):
@@ -1243,7 +1250,7 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                 es_lugar = es_lugar | (gente >= sl.max(dim=1).values)
             bueno, cual = parecido[:, :len(temas)].max(dim=1)
             malo = parecido[:, len(temas):].max(dim=1).values
-        notas = []
+        notas, ultimo_recurso = [], []
         ajenas = 0
         for fila, (b, m, i, t) in enumerate(zip(bueno, malo, cuales, cual)):
             # El animal o el objeto del que trata la noticia sirve aunque la foto no diga de qué país es
@@ -1252,10 +1259,8 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             if bool(es_lugar[fila]) and not es_protagonista and not es_del_lugar(validos[i], parte):
                 ajenas += 1
                 continue
-            # Las de banco que parecen hechas en computador, fuera. Las de archivo (Wikimedia) son fotos reales
-            if not validos[i].get("local") and float(falsas[fila]) > float(b):
-                print("   Parece hecha en computador, fuera:", str(validos[i]["id"])[:70])
-                continue
+            # Las de banco que parecen hechas en computador solo sirven si no hay otra de eso mismo. Las de archivo (Wikimedia) son fotos reales
+            dudosa = not validos[i].get("local") and float(falsas[fila]) > float(b)
             origen = validos[i].get("origen")
             if origen is not None and origen < len(escenas) and vehiculo_ajeno(validos[i], escenas[origen]):
                 print("   Vehículo de otro país o de otro tipo, fuera:", str(validos[i]["id"])[:70])
@@ -1274,7 +1279,16 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             # Una foto real de archivo del lugar vale un poco más que una de banco
             extra = 0.02 if validos[i].get("local") else 0
             if b >= SIRVEN_MINIMO and b + extra > m:
-                notas.append((float(b) + extra, i, int(t)))
+                (ultimo_recurso if dudosa else notas).append((float(b) + extra, i, int(t)))
+        cubiertas, ultimo_recurso = {t for _, _, t in notas}, sorted(ultimo_recurso, reverse=True)
+        for x in ultimo_recurso:
+            if x[2] < len(escenas) and x[2] not in cubiertas:
+                # Una sola por cosa nombrada: mejor eso que no mostrar nada
+                print("   No hay foto real de esto, uso una que parece de computador:", escenas[x[2]])
+                notas.append(x)
+                cubiertas.add(x[2])
+        if ultimo_recurso:
+            print(f"   {len(ultimo_recurso)} parecían hechas en computador")
         # En lo militar, si hay foto real de archivo, no se usa la de banco
         reales = {t for _, i, t in notas if validos[i].get("local") and t < len(escenas)
                   and re.search(r"missile|military|warship|navy|fighter|army|air defense|anti-aircraft", escenas[t].lower())}
