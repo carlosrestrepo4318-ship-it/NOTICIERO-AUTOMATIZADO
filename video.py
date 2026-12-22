@@ -284,6 +284,7 @@ abaten a una osa polar, {"palabra": "osa", "ver": "polar bear with cub on snow",
 "tipo": "animal"} (la especie EXACTA y de esa región, con su nombre científico en "archivo": polar no es pardo); si regulan los microchips, {"palabra": "microchips", "ver": "close-up of a computer microchip on a circuit board",
 "archivo": "microprocesador", "stock": "microchip", "tipo": "objeto"}. Si la noticia no trata de un animal ni de un objeto, {}.
 "equipos": solo en deportes: la lista de TODOS los equipos o selecciones que nombra, tal como están escritos ("Chelsea", "Aston Villa"). Si no, [].
+"empresas": en las que NO son de deportes: empresas, bancos y marcas que nombra, tal como están escritos ("CaixaBank", "Nvidia"), máximo 3. Si no, [].
 "escenas": de 5 a 8 cosas que nombra el párrafo y se pueden mostrar, en el orden en que se dicen, SIN las personas de
 la lista anterior: comunidades, grupos armados, ejército, instituciones, edificios, ciudades, carreteras, estadios,
 equipos y sus hinchas, selecciones, empresas, industrias, productos, vehículos, objetos, temas. Cada una es
@@ -589,7 +590,19 @@ DE_FUTBOL = (r"\b(?:fc|cf|sc|ac|f c|football|futbol|soccer|vs?|versus|match|game
              r"stadium|estadio|league|liga|cup|copa|partido|squad|team|equipo|lineup|goal|gol|striker|midfielder|defender|goalkeeper)\b")
 
 
+def empresas_de(texto, p):
+    # Bancos, empresas y marcas de los que habla: se tiene que ver su sede, su oficina o su producto
+    limpio, lista = " ".join(palabras_de(texto)), []
+    for e in lista_de(p.get("empresas"), str)[:3]:
+        nombre = " ".join(palabras_de(e))
+        if len(nombre) > 2 and nombre in limpio:
+            lista.append({"dicho": nombre, "buscar": e.strip(), "prueba": nombre, "otro": "building, office or product", "empresa": True})
+    return lista
+
+
 def es_del_equipo(titulo, equipo):
+    if equipo.get("empresa"):
+        return bool(re.search(rf"\b{re.escape(equipo['dicho'])}\b", titulo))
     if equipo.get("otro"):
         return equipo["dicho"] in titulo and bool(re.search(r"\b(?:f1|formula|grand prix|gp|race|racing|team|equipo|20\d\d|tour|cycling|ciclismo|nba|game|match|v|vs)\b", titulo))
     return any(x in titulo and (" " in x or re.search(DE_FUTBOL, titulo.replace(x, " "))) for x in equipo["prueba"].split(";"))
@@ -635,7 +648,8 @@ def fotos_de_equipo(equipo, vistos, texto):
     lista = []
     este = datetime.datetime.now().year
     mujeres = re.search(r"femenin|mujeres", sin_tildes(texto))
-    for termino in [f"{equipo['buscar']} {este}", f"{equipo['buscar']} {este - 1}", f"{equipo['buscar']} players match", f"{equipo['buscar']} training",
+    terminos = [f"{equipo['buscar']} headquarters", f"{equipo['buscar']} building office", f"{equipo['buscar']} {este - 1}", equipo["buscar"]]
+    for termino in terminos if equipo.get("empresa") else [f"{equipo['buscar']} {este}", f"{equipo['buscar']} {este - 1}", f"{equipo['buscar']} players match", f"{equipo['buscar']} training",
                     f"{equipo['buscar']} fans supporters", f"hinchas {equipo['buscar']}"]:
         for tipo in ("wiki", "wikivideo"):
             if tipo == "wikivideo" and "training" not in termino and "match" not in termino:
@@ -662,7 +676,7 @@ def foto_de_jugador(nombre, equipos):
         for c in candidatos_wiki(f"{nombre} {equipo['buscar']}"):
             titulo = " ".join(palabras_de(str(c["id"]).split(":", 1)[-1]))
             completo = all(re.search(rf"\b{w}\b", titulo) for w in claves)
-            if completo and (len(claves) > 1 or any(x in titulo for x in equipo["prueba"].split(";"))) and "football" not in equipo["buscar"] and not re.search(OTRA_CATEGORIA, titulo):
+            if completo and any(x in titulo for x in equipo["prueba"].split(";")) and "football" not in equipo["buscar"] and not re.search(OTRA_CATEGORIA, titulo):
                 return [{**c, "persona": nombre}]
     return []
 
@@ -712,9 +726,13 @@ def armar_parte(texto, p, es_primera, es_ultima):
     if not str(p.get("seccion")).startswith("deportes"):
         escenas = escena_cohete(texto, escenas)
     equipos = equipos_de(texto, p) if str(p.get("seccion")).startswith("deportes") else []
+    empresas = [] if str(p.get("seccion")).startswith("deportes") else empresas_de(texto, p)
+    if empresas:
+        escenas = ([{"palabra": e["dicho"], "ver": f"{e['buscar']} {e['otro']}", "archivo": e["buscar"], "stock": e["buscar"]} for e in empresas]
+                   + [x for x in escenas if not any(e["dicho"] == " ".join(palabras_de(str(x.get("palabra")))) for e in empresas)])[:8]
     if equipos:
         # En deportes tienen que verse los equipos de los que se habla
-        escenas = [{"palabra": e["dicho"], "ver": f"{e['buscar']} {e.get('otro') or 'football players in a match or training'}", "archivo": e["buscar"], "stock": "soccer match"}
+        escenas = [{"palabra": e["dicho"], "ver": f"{e['buscar']} {e.get('otro') or 'football players wearing the team uniform in a match or training'}", "archivo": e["buscar"], "stock": "soccer match"}
                    for e in equipos] + [x for x in escenas if not any(e["dicho"] in sin_tildes(str(x.get("palabra"))) for e in equipos)]
         escenas, protagonista = escenas[:8], False
     personas = [x for x in lista_de(p.get("personas")) if x.get("nombre")][:6]
@@ -727,7 +745,7 @@ def armar_parte(texto, p, es_primera, es_ultima):
             "cargos": {str(x["nombre"]): str(x.get("cargo") or "") for x in personas},
             "paises": {str(x["nombre"]): str(x.get("pais") or "").lower() for x in personas},
             "pistas": {str(x["nombre"]): str(x.get("pista") or "") for x in personas},
-            "equipos": equipos, "protagonista": protagonista, "escenas": [str(e["ver"]) for e in escenas],
+            "equipos": equipos or empresas, "protagonista": protagonista, "escenas": [str(e["ver"]) for e in escenas],
             "palabras": [str(e.get("palabra") or "") for e in escenas],
             "archivo": [str(e.get("archivo") or "") for e in escenas],
             "busquedas": [str(e.get("stock") or e["ver"]) for e in escenas] or ["colombia"],
@@ -1448,11 +1466,12 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             bueno, cual = parecido[:, :len(temas)].max(dim=1)
             malo = parecido[:, len(temas):].max(dim=1).values
         notas, ultimo_recurso = [], []
+        puesto_p = len(parte.get("equipos") or [])      # el protagonista va después de los equipos o las empresas
         ajenas = 0
         for fila, (b, m, i, t) in enumerate(zip(bueno, malo, cuales, cual)):
             # El animal o el objeto del que trata la noticia sirve aunque la foto no diga de qué país es
-            es_protagonista = parte.get("protagonista") and validos[i].get("origen") == 0 and len(escenas) > 0 and \
-                float(parecido[fila, 0]) >= SIRVEN_MINIMO and float(parecido[fila, 0]) > float(m)
+            es_protagonista = parte.get("protagonista") and validos[i].get("origen") == puesto_p and len(escenas) > puesto_p and \
+                float(parecido[fila, puesto_p]) >= SIRVEN_MINIMO and float(parecido[fila, puesto_p]) > float(m)
             if validos[i].get("equipo"):
                 es_protagonista = True      # lo prueba el nombre del archivo
             if parte.get("sin_pais"):
@@ -1475,7 +1494,9 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                 # Con el nombre propio en el archivo se le cree un poco más
                 propio = float(parecido[fila, origen])
                 if validos[i].get("equipo"):
-                    b = max(b, propio + 0.05)
+                    # El nombre del archivo prueba que es ese equipo o esa empresa: solo se bota si se ve claramente otra cosa (un mapa, un logo)
+                    if propio >= 0.17 and float(m) - propio < 0.06:
+                        b, t = max(float(b), propio + 0.05, SIRVEN_MINIMO + 0.01, float(m) + 0.001), origen
                 claves = [w for w in palabras_de(parte["archivo"][origen]) if len(w) > 3]
                 con_nombre = validos[i].get("local") and claves and \
                     sum(w in palabras_de(str(validos[i]["id"])) for w in claves) >= max(1, len(claves) - 1)
@@ -1760,13 +1781,13 @@ GENERALES = {
 
 def material_de_parte(parte, segundos=30):
     if parte.get("protagonista"):
-        print("Protagonista que se tiene que ver:", parte["escenas"][0])
+        print("Protagonista que se tiene que ver:", parte["escenas"][len(parte.get("equipos") or [])])
     print(f"--- {parte['titulo']} | personas: {parte['personajes']} | escenas: {parte['palabras']} | lugar: {parte['lugar']}")
     seguras, dudosas, vistos = [], [], set()
     for nombre in parte["personajes"]:
         agregados = 0
         candidatas, de_equipo = fotos_de_persona(nombre, parte["pistas"].get(nombre, "")), set()
-        if parte.get("equipos") and (len(nombre.split()) == 1 or not candidatas):
+        if parte.get("equipos") and not parte["equipos"][0].get("empresa"):
             con_equipo = foto_de_jugador(nombre, parte["equipos"])
             de_equipo = {x["id"] for x in con_equipo}
             candidatas = con_equipo + [x for x in candidatas if x["id"] not in de_equipo]
@@ -1812,7 +1833,7 @@ def material_de_parte(parte, segundos=30):
             if len(palabras_busqueda) < 2:
                 break
         encontradas = reales + \
-            buscar_fotos([stock], vistos, 5 if e == 0 and parte.get("protagonista") else 2, ("video", "foto", "pexels"))
+            buscar_fotos([stock], vistos, 5 if e == len(parte.get("equipos") or []) and parte.get("protagonista") else 2, ("video", "foto", "pexels"))
         if e < 5 and parte["pais"].lower() not in stock.lower():
             encontradas += buscar_fotos([f"{parte['pais']} {stock}"], vistos, 2, ("video", "foto", "pexels"))
         lista += [{**c, "origen": e} for c in encontradas]
