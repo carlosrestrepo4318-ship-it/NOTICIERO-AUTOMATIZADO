@@ -5,10 +5,14 @@ ns = {}
 import re, os, json, urllib.parse
 from datetime import datetime, timedelta
 ns.update(re=re, os=os, json=json, urllib=urllib, datetime=datetime, timedelta=timedelta, requests=requests)
+fin = max(n.lineno for n in arbol.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "FUENTES")
 for n in arbol.body:
     nombres = [n.name] if isinstance(n, ast.FunctionDef) else [getattr(t, "id", "") for t in getattr(n, "targets", [])]
-    if set(nombres) & {"arc", "google", "NAVEGADOR", "FUENTES"}:
-        exec(compile(ast.Module([n], []), "g", "exec"), ns)
+    if isinstance(n, ast.FunctionDef) or (nombres and n.lineno <= fin):
+        try:
+            exec(compile(ast.Module([n], []), "g", "exec"), ns)
+        except Exception as z:
+            print("salto", nombres, z)
 L = [(s, m, u) for s, _, f in ns["FUENTES"] for m, u in f]
 def arc(s, c): return f"https://www.{s}/arc/outboundfeeds/rss/category/{c}/?outputType=xml"
 def todo(s): return f"https://www.{s}/arc/outboundfeeds/rss/?outputType=xml"
