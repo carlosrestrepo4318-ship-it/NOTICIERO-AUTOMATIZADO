@@ -751,6 +751,11 @@ def alinear(partes, total):
         t = exacto(n)
         # Se corta en la pausa que hay justo antes de esa palabra
         cerca = [(d, s) for s, d in pausas if t - 1.6 <= s <= t + 0.5]
+        # Nunca antes de la última palabra de la noticia anterior: "¿Y usted qué piensa? (pausa) Coméntenos."
+        previa = exacto(n - 1) if n > 0 else 0.0
+        despues_de = [x for x in cerca if x[1] > previa + 0.2]
+        if n > 0 and n - 1 in parejas or despues_de:
+            cerca = despues_de
         return max(cerca)[1] if cerca else max(0.0, t - 0.08)
 
     segundo.exacto = exacto

@@ -13,7 +13,9 @@ MODELOS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flas
 LETRAS_POR_PEDIDO = 3000     # pedazos grandes: menos pedidos por noticiero
 VOZ = "Kore"
 ESTILO = ("presentadora de noticiero colombiana, clara, cálida y profesional, con acento de Bogotá; pronuncia "
-          "completa cada palabra, sin comerse sílabas, y con cuidado los nombres propios y las palabras largas")
+          "completa cada palabra, sin comerse sílabas, y con cuidado los nombres propios y las palabras largas; "
+          "si le hace una pregunta al oyente, la dice natural y con la misma voz de las noticias, hace una pausa corta y dice completo "
+          "y sin afán lo que sigue")
 # La palabra del día la lee un compañero, con el mismo acento de ella
 VOZ_PALABRA = "Charon"
 ESTILO_PALABRA = ("periodista colombiano, voz de hombre profunda, natural y sencilla, con acento de Bogotá; lee ágil, al mismo ritmo "

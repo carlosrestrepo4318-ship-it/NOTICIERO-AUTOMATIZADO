@@ -680,6 +680,11 @@ def saludo_corto(guion):
     while len(parrafos) > 16 and len(parrafos[1]) < 130:
         parrafos.pop(1)     # titulares que llegaron en renglones aparte
     parrafos[0] = SALUDO_AL_AIRE
+    # Palabras sueltas o renglones cortados ("En"): ella los leería, así que se quitan
+    sueltos = [p for p in parrafos[1:-1] if len(p) < 40 or p[-1] not in '.?!"»”)']
+    if sueltos:
+        print("Quito renglones cortados del guion:", sueltos)
+        parrafos = [p for p in parrafos if p not in sueltos]
     return "\n\n".join(parrafos)
 
 
