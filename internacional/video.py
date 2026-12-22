@@ -1,4 +1,4 @@
-# NOTICIERO INTERNACIONAL. Usa el mismo programa del nacional (../video.py), con su propio diseño negro y dorado,
+# NOTICIERO INTERNACIONAL. Usa el mismo programa del nacional (../video.py), con el mismo diseño negro y dorado,
 # noticias del mundo, la entrada y el cierre con el búho. Lo que se mejore en el nacional también le sirve a este.
 import os
 
@@ -9,7 +9,7 @@ if os.path.isdir("../personas") and not os.path.exists("personas"):
 
 with open("../video.py", encoding="utf-8") as _f:
     fuente_video = _f.read()
-fuente_video = fuente_video[:fuente_video.rindex("principal()")]
+fuente_video = fuente_video[:fuente_video.index("# ---------- Desde aquí es solo del nacional")]
 
 
 def cambiar(antes, despues, obligatorio=True):
@@ -21,21 +21,9 @@ def cambiar(antes, despues, obligatorio=True):
     fuente_video = fuente_video.replace(antes, despues)
 
 
-# ---------- Colores: negro, grafito y dorado ----------
+# ---------- Lo que cambia ----------
 cambiar("PUESTO_CENTRAL = 6", "PUESTO_CENTRAL = 7")
 cambiar("BUHO_DEL_COMIENZO = False", "BUHO_DEL_COMIENZO = True")
-cambiar("ROJO = (225, 6, 44)", "ROJO = (164, 124, 44)")
-cambiar("ROJO_OSCURO = (150, 0, 24)", "ROJO_OSCURO = (112, 82, 26)")
-cambiar("AZUL_NOCHE = (6, 12, 26)", "AZUL_NOCHE = (9, 11, 16)")
-cambiar("AZUL_TINTA = (10, 22, 48)", "AZUL_TINTA = (20, 24, 32)")
-for azul, negro in {"(22, 52, 112, 255)": "(14, 17, 23, 255)", "(22, 52, 112)": "(20, 24, 32)", "(24, 52, 104)": "(38, 40, 48)",
-                    "(26, 54, 108)": "(38, 40, 48)", "(20, 44, 92)": "(40, 40, 44)", "(16, 34, 72)": "(24, 28, 36)",
-                    "(16, 40, 96)": "(14, 17, 23)", "(8, 18, 48)": "(9, 11, 16)", "(6, 16, 40)": "(9, 11, 16)",
-                    "(255, 205, 60)": "(232, 205, 140)", "(255, 212, 0)": "(218, 184, 104)",
-                    "(90, 140, 225, 200)": "(150, 156, 168, 200)", "(70, 130, 255, 60)": "(201, 166, 82, 50)",
-                    "(255, 90, 110)": "(232, 205, 140)", "0x0b2447": "0x090b10"}.items():
-    cambiar(azul, negro, obligatorio=False)
-
 # ---------- Palabras y reglas: noticias del mundo ----------
 cambiar("un noticiero colombiano", "un noticiero internacional en español")
 cambiar('("Colombia" para el saludo, la despedida y toda noticia nacional)', '("World" para el saludo y la despedida)')
@@ -48,10 +36,6 @@ cambiar('cortinilla("Búho Noticias", fecha, "comienzo.png", "nacional")',
 cambiar('hacer_cortinilla(numero, "comienzo.png", marcas[0], "nacional")',
         'hacer_cortinilla(numero, "comienzo.png", marcas[0], "internacional")')
 cambiar('not bandera_puesta and (es_colombia(parte["pais"]) or not anterior)', '(not anterior or (not bandera_puesta and parte["banderas"]))')
-# El mapa chiquito del país va a la derecha, porque a la izquierda está el logo
-cambiar("mapa.paste(chico, (90, 90))", "mapa.paste(chico, (1420, 90))")
-cambiar("d.rectangle([84, 84, 495, 495], outline=BLANCO, width=6)", "d.rectangle([1414, 84, 1825, 495], outline=BLANCO, width=6)")
-cambiar('d.text((1500, 180), "© OpenStreetMap"', 'd.text((1600, 820), "© OpenStreetMap"')
 cambiar("Búho Noticias Nacional", "Búho Noticias Internacional")
 cambiar("#Noticias #Colombia #BuhoNoticias", "#Noticias #Mundo #BuhoNoticias")
 cambiar("Valores de la cinta: TRM de la Superintendencia Financiera de Colombia (datos.gov.co); ", "Valores de la cinta: ")
@@ -83,19 +67,6 @@ def bandera_de(parte, salida):
     dibujar_globo_puntos(globo, 960, 460, 360, 40, ORO, 2)
     img.alpha_composite(globo.resize((ANCHO, ALTO), Image.LANCZOS))
     img.convert("RGB").save(salida, quality=95)
-    return salida
-
-
-def con_credito(capa, credito, salida):
-    # Arriba a la derecha, porque a la izquierda va el logo
-    texto = texto_credito(credito)
-    img = Image.open(capa).convert("RGBA")
-    d = ImageDraw.Draw(img)
-    f = ImageFont.truetype(ruta_fuente("texto"), 22)
-    w = d.textlength(texto, font=f)
-    d.rectangle([ANCHO - 84 - w, 56, ANCHO - 60, 92], fill=(0, 0, 0, 130))
-    d.text((ANCHO - 72 - w, 60), texto, font=f, fill=(255, 255, 255, 230))
-    img.save(salida)
     return salida
 
 

@@ -2075,9 +2075,9 @@ def crear_mapa(lugar, nombre, letrero=True):
             if 0 < px < 400 and 0 < py < 400:
                 dc = ImageDraw.Draw(chico)
                 dc.ellipse([px - 11, py - 11, px + 11, py + 11], fill=ROJO, outline=BLANCO, width=3)
-                mapa.paste(chico, (90, 90))
-                d.rectangle([84, 84, 495, 495], outline=BLANCO, width=6)
-        d.text((1500, 180), "© OpenStreetMap", font=ImageFont.truetype(ruta_fuente("texto"), 22), fill=(60, 60, 60))
+                mapa.paste(chico, (1420, 90))
+                d.rectangle([1414, 84, 1825, 495], outline=BLANCO, width=6)
+        d.text((1600, 820), "© OpenStreetMap", font=ImageFont.truetype(ruta_fuente("texto"), 22), fill=(60, 60, 60))
         mapa.save(nombre, quality=93)
         mapas_hechos += 1
         print("Mapa de", ", ".join(partes_lugar[desde:]))
@@ -2122,12 +2122,14 @@ def texto_credito(credito):
 
 
 def con_credito(capa, credito, salida):
+    # Arriba a la derecha, porque a la izquierda va el logo
     texto = texto_credito(credito)
     img = Image.open(capa).convert("RGBA")
     d = ImageDraw.Draw(img)
     f = ImageFont.truetype(ruta_fuente("texto"), 22)
-    d.rectangle([72, 56, 72 + d.textlength(texto, font=f) + 24, 92], fill=(0, 0, 0, 130))
-    d.text((84, 60), texto, font=f, fill=(255, 255, 255, 230))
+    w = d.textlength(texto, font=f)
+    d.rectangle([ANCHO - 84 - w, 56, ANCHO - 60, 92], fill=(0, 0, 0, 130))
+    d.text((ANCHO - 72 - w, 60), texto, font=f, fill=(255, 255, 255, 230))
     img.save(salida)
     return salida
 
@@ -2138,9 +2140,9 @@ def ficha_sin_foto(nombre, cargo, salida):
     d = ImageDraw.Draw(img)
     for y in range(ALTO):
         t = y / ALTO
-        d.line([(0, y), (ANCHO, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip((24, 52, 104), AZUL_NOCHE)))
+        d.line([(0, y), (ANCHO, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip((38, 40, 48), AZUL_NOCHE)))
     cx, cy = 960, 330
-    d.ellipse([cx - 170, cy - 170, cx + 170, cy + 170], fill=(16, 34, 72), outline=ROJO, width=7)
+    d.ellipse([cx - 170, cy - 170, cx + 170, cy + 170], fill=(24, 28, 36), outline=ROJO, width=7)
     d.ellipse([cx - 58, cy - 105, cx + 58, cy + 11], fill=GRIS_CLARO)
     d.pieslice([cx - 110, cy + 28, cx + 110, cy + 248], 180, 360, fill=GRIS_CLARO)
     tam = 78
@@ -2185,7 +2187,7 @@ def toma_bandera(codigo, salida):
     lienzo = Image.new("RGB", (ANCHO, ALTO), AZUL_NOCHE)
     d = ImageDraw.Draw(lienzo)
     for y in range(ALTO):
-        d.line([(0, y), (ANCHO, y)], fill=tuple(int(a + (b - a) * y / ALTO) for a, b in zip((26, 54, 108), AZUL_NOCHE)))
+        d.line([(0, y), (ANCHO, y)], fill=tuple(int(a + (b - a) * y / ALTO) for a, b in zip((38, 40, 48), AZUL_NOCHE)))
     base = np.asarray(lienzo).copy()
     x0, y0 = (ANCHO - ancho) // 2, 70
     for k in range(ancho):
@@ -2335,10 +2337,10 @@ def material_de_toma(numero, aprobados, parte, k):
 # ---------------- GRÁFICA DEL NOTICIERO ----------------
 from PIL import ImageFilter
 
-ROJO = (225, 6, 44)
-ROJO_OSCURO = (150, 0, 24)
-AZUL_NOCHE = (6, 12, 26)
-AZUL_TINTA = (10, 22, 48)
+ROJO = (164, 124, 44)
+ROJO_OSCURO = (112, 82, 26)
+AZUL_NOCHE = (9, 11, 16)
+AZUL_TINTA = (20, 24, 32)
 BLANCO = (255, 255, 255)
 GRIS_CLARO = (196, 206, 224)
 ESCALA = 2  # se dibuja al doble y se reduce: bordes más finos
@@ -2514,7 +2516,7 @@ def cortinilla(titulo, fecha, nombre, seccion="general"):
             for x in range(192):
                 dx, dy = (x - 60) / 192, (y - 40) / 108
                 t = min(1.0, (dx * dx * 1.4 + dy * dy) ** 0.5 * 1.5)
-                pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((20, 44, 92), AZUL_NOCHE))
+                pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((40, 40, 44), AZUL_NOCHE))
         img = pequeno.resize((W, H), Image.BICUBIC).convert("RGBA")
     d = ImageDraw.Draw(img)
     x = S(150)
@@ -2675,7 +2677,7 @@ def balon_3d(tam, angulo):
     return Image.fromarray(rgba, "RGBA").resize((tam, tam), Image.LANCZOS)
 
 
-def icono_balon(t, centro=None, radio=None, halo_color=(70, 130, 255, 60)):
+def icono_balon(t, centro=None, radio=None, halo_color=(201, 166, 82, 50)):
     radio = radio or RADIO_ICONO
     cx, cy = centro or CENTRO_ICONO
     girado = balon_3d(radio * 2, t * 2.4)
@@ -2700,7 +2702,7 @@ def tarjeta_palabra(palabra, frase, autor, nombre, titular=""):
     for y in range(108):
         for x in range(192):
             t = min(1.0, (((x - 96) / 192) ** 2 * 1.4 + ((y - 42) / 108) ** 2) ** 0.5 * 1.7)
-            pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((20, 44, 92), AZUL_NOCHE))
+            pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((40, 40, 44), AZUL_NOCHE))
     img = pequeno.resize((ANCHO, ALTO), Image.BICUBIC)
     d = ImageDraw.Draw(img)
 
@@ -2747,7 +2749,7 @@ def tarjeta_palabra(palabra, frase, autor, nombre, titular=""):
         ta = 44
         while d.textlength(autor, font=f("titular", ta)) > 1140:
             ta -= 1
-        d.text((960, 848), autor, font=f("titular", ta), fill=(255, 205, 60), anchor="mm")
+        d.text((960, 848), autor, font=f("titular", ta), fill=(232, 205, 140), anchor="mm")
     img.save(nombre, quality=95)
     return nombre
 
@@ -2791,7 +2793,7 @@ def dibujar_globito(d, cx, cy, tam, color, k=1):
                ((cx - 0.26 * tam) * k, (cy + 0.46 * tam) * k)], fill=color)
 
 
-DORADO = (255, 205, 60)
+DORADO = (232, 205, 140)
 LUGARES_CIERRE = (405, 775, 1145, 1515)      # dónde va cada dibujo en la pantalla final
 
 
@@ -2813,7 +2815,7 @@ def tarjeta_suscribete(nombre):
     for y in range(108):
         for x in range(192):
             t = min(1.0, (((x - 96) / 192) ** 2 * 1.4 + ((y - 42) / 108) ** 2) ** 0.5 * 1.7)
-            pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((20, 44, 92), AZUL_NOCHE))
+            pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((40, 40, 44), AZUL_NOCHE))
     img = pequeno.resize((ANCHO * k, ALTO * k), Image.BICUBIC)
     d = ImageDraw.Draw(img)
     d.text((960 * k, 300 * k), "Si quieres seguir informado", font=ImageFont.truetype(ruta_fuente("titular"), 68 * k), fill=BLANCO, anchor="mm")
@@ -2903,7 +2905,7 @@ def icono_economia(t):
         listo = min(1.0, max(0.0, (t - 0.08 * n) / 0.55))
         alto *= 1 - (1 - listo) ** 3
         x = x0 + n * 112
-        color = (*ROJO, 235) if n == 3 else (90, 140, 225, 200)
+        color = (*ROJO, 235) if n == 3 else (150, 156, 168, 200)
         d.rectangle([x * k, (base - alto) * k, (x + 78) * k, base * k], fill=color)
     d.rectangle([(x0 - 24) * k, base * k, (x0 + 440) * k, (base + 6) * k], fill=(255, 255, 255, 120))
     ancho = max(0.12, abs(math.cos(t * 1.6)))
@@ -3082,7 +3084,7 @@ def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_sua
                   f"zoompan=z='1+0.08*on/{cuadros}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
                   f":d=1:s={ANCHO}x{ALTO}:fps={FPS},setsar=1[b];" + final)
     else:
-        entrada = ["-f", "lavfi", "-i", f"color=c=0x0b2447:s={ANCHO}x{ALTO}:r={FPS}"]
+        entrada = ["-f", "lavfi", "-i", f"color=c=0x090b10:s={ANCHO}x{ALTO}:r={FPS}"]
         filtro = "[0:v]setsar=1[b];" + final
     comando = (["ffmpeg", "-y", "-loglevel", "error"] + entrada +
                ["-loop", "1", "-framerate", str(FPS), "-i", capa, "-filter_complex", filtro, "-map", "[v]", "-an",
@@ -3285,12 +3287,12 @@ def crear_cinta(valores, titulares):
     for nombre, valor, cambio in valores:
         piezas += [(nombre, GRIS_CLARO, 0, 14), (valor, BLANCO, cambio, 60)]
     for t in titulares:
-        piezas += [("•", (255, 90, 110), 0, 18), (t.upper(), BLANCO, 0, 60)]
+        piezas += [("•", (232, 205, 140), 0, 18), (t.upper(), BLANCO, 0, 60)]
     if not piezas:
         return 0
     largo = int(sum(d.textlength(t, font=f) + (46 if cambio else 0) + e for t, _, cambio, e in piezas))
     vueltas = 2 + math.ceil(ANCHO / largo)
-    img = Image.new("RGB", (largo * vueltas, CINTA_ALTO), (6, 16, 40))
+    img = Image.new("RGB", (largo * vueltas, CINTA_ALTO), (9, 11, 16))
     d = ImageDraw.Draw(img)
     x = 0
     for _ in range(vueltas):
@@ -3343,7 +3345,7 @@ VENTANA = (1080, 900, 510)   # centrada: 510 de azul arriba y 510 abajo; ancho, 
 def marco_vertical(titulo, seccion, fecha, nombre):
     # Fondo con hueco para la imagen, logo y titular grande
     ancho, alto, arriba = VENTANA
-    img = Image.new("RGBA", (1080, 1920), (22, 52, 112, 255))
+    img = Image.new("RGBA", (1080, 1920), (14, 17, 23, 255))
     d = ImageDraw.Draw(img)
 
     def f(tipo, tam):
@@ -3444,8 +3446,8 @@ def crear_cinta_clip(partes):
         return 0
     f = ImageFont.truetype(ruta_fuente("titular"), 52)
     d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
-    piezas = [("LA PALABRA DEL DÍA: ", (22, 52, 112), 0), (p["palabra"].upper(), ROJO, 26), ("•", ROJO, 26),
-              ("\u00ab" + p["frase"].rstrip(".") + "\u00bb", (22, 52, 112), 26)]
+    piezas = [("LA PALABRA DEL DÍA: ", (20, 24, 32), 0), (p["palabra"].upper(), ROJO, 26), ("•", ROJO, 26),
+              ("\u00ab" + p["frase"].rstrip(".") + "\u00bb", (20, 24, 32), 26)]
     if p.get("autor"):
         piezas.append((p["autor"], ROJO, 26))
     piezas.append(("•", ROJO, 26))
@@ -3516,7 +3518,7 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
                     f":(iw-ow)/2:(ih-oh)/3,zoompan=z='1+0.08*on/{t['cuadros']}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
                     f":d=1:s={ancho}x{alto}:fps={FPS},setsar=1[b];")
         else:
-            entrada = ["-f", "lavfi", "-i", f"color=c=0x0b2447:s={ancho}x{alto}:r={FPS}"]
+            entrada = ["-f", "lavfi", "-i", f"color=c=0x090b10:s={ancho}x{alto}:r={FPS}"]
             base = "[0:v]setsar=1[b];"
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + entrada + ["-loop", "1", "-framerate", str(FPS), "-i", encima, "-filter_complex",
                         # Todas las tomas salen con el mismo tipo de color: si cambia a mitad, se cae el marco
@@ -3639,7 +3641,7 @@ def hacer_miniatura(partes, registros, fecha):
             saludo = {**saludo, "miniatura": {**(saludo.get("miniatura") or {}), "lugar": ""}}
         foto, credito = foto_de_miniatura(partes, cual, registros)
         W, H = 1280, 720
-        img = Image.new("RGB", (W, H), (16, 40, 96))
+        img = Image.new("RGB", (W, H), (14, 17, 23))
         if foto is None and partes[cual]["lugar"]:
             mapa = crear_mapa(partes[cual]["lugar"], "miniatura_fondo.jpg")
             foto = Image.open(mapa).convert("RGB") if mapa else None
@@ -3685,7 +3687,7 @@ def hacer_miniatura(partes, registros, fecha):
         for linea, x, y, w, n in cajas:
             amarillo = n == len(cajas) - 1
             d.polygon([(x, y), (x + w + 84, y), (x + w + 50, y + alto_linea), (x, y + alto_linea)],
-                      fill=(255, 212, 0) if amarillo else ROJO)
+                      fill=(218, 184, 104) if amarillo else ROJO)
             d.text((x + 26, y + alto_linea * 0.04), linea, font=f, fill=(10, 14, 30) if amarillo else BLANCO)
         # Lugar, encima del gancho
         lugar = str((saludo.get("miniatura") or {}).get("lugar") or ", ".join(partes[cual]["lugar"].split(",")[:2])).upper().strip()
@@ -3693,7 +3695,7 @@ def hacer_miniatura(partes, registros, fecha):
             fl = ImageFont.truetype(ruta_fuente("titular"), 34)
             y = cajas[0][2] - 58
             w = d.textlength(lugar, font=fl)
-            d.rectangle([30, y, 30 + w + 74, y + 50], fill=(8, 18, 48))
+            d.rectangle([30, y, 30 + w + 74, y + 50], fill=(9, 11, 16))
             d.ellipse([44, y + 9, 68, y + 33], fill=ROJO)
             d.polygon([(46, y + 27), (66, y + 27), (56, y + 43)], fill=ROJO)
             d.ellipse([51, y + 16, 61, y + 26], fill=BLANCO)
@@ -3704,7 +3706,7 @@ def hacer_miniatura(partes, registros, fecha):
             m = Image.open(mapa).convert("RGB").crop((690, 210, 1230, 750)).resize((230, 230), Image.LANCZOS)
             redondo = Image.new("L", (460, 460), 0)
             ImageDraw.Draw(redondo).ellipse([0, 0, 459, 459], fill=255)
-            d.ellipse([W - 266, 18, W - 18, 266], fill=(255, 212, 0))
+            d.ellipse([W - 266, 18, W - 18, 266], fill=(218, 184, 104))
             img.paste(m, (W - 257, 27), redondo.resize((230, 230), Image.LANCZOS))
         d = ImageDraw.Draw(img)
         fm, fd = ImageFont.truetype(ruta_fuente("titular"), 28), ImageFont.truetype(ruta_fuente("titular"), 20)
@@ -3713,7 +3715,7 @@ def hacer_miniatura(partes, registros, fecha):
         d.text((44, 50), "BÚHO NOTICIAS", font=fm, fill=BLANCO, anchor="lm")
         d.rectangle([28, 72, 28 + w2 + 32, 104], fill=ROJO)
         d.text((44, 88), fecha.upper(), font=fd, fill=BLANCO, anchor="lm")
-        d.rectangle([0, 0, W - 1, H - 1], outline=(255, 212, 0), width=10)
+        d.rectangle([0, 0, W - 1, H - 1], outline=(218, 184, 104), width=10)
         img.convert("RGB").save("miniatura.jpg", quality=93)
         if credito and credito not in creditos:
             creditos.append(credito)
@@ -3782,6 +3784,7 @@ def guardar_descripcion(partes, fecha):
 # El búho del comienzo (2 segundos, cuando los ojos enfocan) y el del final van como dos tomas más del noticiero:
 # así no hay que volver a armar el video y no se puede congelar. Para apagarlos: False
 PONER_BUHOS = True
+LETRERO_CON_SECCION = False     # el letrero de abajo dice la sección (nacional, internacional, economía...)
 BUHO_DEL_COMIENZO = False      # Carlos lo quitó el 22 de diciembre; el del final se queda
 
 
@@ -3900,7 +3903,10 @@ def principal():
             numero += len(nuevas)
             continue
         capa = f"rotulo_{indice:02d}.png"
-        rotulo(parte["titulo"], fecha, capa)
+        if LETRERO_CON_SECCION:
+            rotulo(parte["titulo"], fecha, capa, marca=ETIQUETAS.get(str(parte.get("seccion")), "NOTICIERO"))
+        else:
+            rotulo(parte["titulo"], fecha, capa)
         nombre_voz, largo = voces[indice]
         aprobados = materiales[indice]
         audios.append(nombre_voz)
@@ -4027,4 +4033,9 @@ def principal():
     print("Video listo con", len(tomas), "tomas y", len(partes) - 1, "transiciones")
 
 
+# ---------- Desde aquí es solo del nacional: el internacional lee hasta esta línea ----------
+# Carlos pidió (22 de diciembre) la misma línea gráfica en los dos: negro, grafito y dorado. Solo cambia el nombre
+with open("internacional/grafica.py", encoding="utf-8") as _f:
+    exec(compile(_f.read().replace("INTERNACIONAL", "NACIONAL"), "grafica", "exec"))
+LETRERO_CON_SECCION = True
 principal()
