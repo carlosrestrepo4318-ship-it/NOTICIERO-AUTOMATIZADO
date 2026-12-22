@@ -2,7 +2,7 @@ name: noticiero automatizado
 
 on:
   schedule:
-    - cron: "0 12 * * *"
+    - cron: "13 11 * * *"   # 6:13 a.m. en Colombia; GitHub lo arranca unos 45 minutos después, hacia las 7
   workflow_dispatch:
     inputs:
       solo_video:
