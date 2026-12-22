@@ -791,9 +791,13 @@ def dividir_guion(guion):
             p.update(titulo="La palabra del día: " + m[1].strip(), seccion="palabra", palabra=m[1].strip(),
                      frase=(cita[3] if cita else m[2]).strip(), autor=autor,
                      personajes=[], escenas=[], palabras=[], archivo=[], busquedas=[], banderas=[], lugar="")
-        elif p["seccion"].lower().startswith("econom") and n > 1 and not any(x.get("central") for x in partes):
-            # La que va justo antes de la económica es la noticia central del día
-            partes[n - 1]["central"] = True
+    # La central es la que trae la pregunta al público; si ninguna la trae (muertos, guerra), la que va en su puesto
+    noticias = [n for n in range(1, len(partes)) if partes[n]["seccion"] not in ("palabra", "despedida")]
+    con_pregunta = [n for n in noticias if re.search(r"coméntenos|¿[^?]*\busted(?:es)?\b[^?]*\?", partes[n]["texto"].lower())]
+    if noticias:
+        cual = con_pregunta[0] if con_pregunta else noticias[min(PUESTO_CENTRAL, len(noticias)) - 1]
+        partes[cual]["central"] = True
+        print("Noticia central:", partes[cual]["titulo"])
     return partes
 
 
@@ -818,6 +822,35 @@ def se_parece(a, b):
     return difflib.SequenceMatcher(None, x, y).ratio() > 0.7
 
 
+PUESTO_CENTRAL = 6
+SUBE = r"\b(?:sub(?:e|en|io|ieron|ida)|alza|al alza|avanz\w+|aument\w+|crec\w+|repunt\w+)\b"
+BAJA = r"\b(?:baj(?:a|an|o|aron)|cae|caen|cayo|cayeron|caida|retroced\w+|descend\w+|desplom\w+|disminu\w+)\b"
+DELICADAS = r"\b(?:culpos\w+|dolos\w+|asesin\w+|homicidi\w+|feminicid\w+|muert[oea]s?|muere\w*|secuestr\w+|terroris\w+|violaci\w+|corrup\w+|renunci\w+|captur\w+|absuel\w+|inocente\w*)\b"
+
+
+def titular_cierto(titular, texto):
+    # El letrero no puede decir algo que la noticia no dice ("homicidio culposo" si fue con dolo, "a la baja" si subió)
+    t, cuerpo = sin_tildes(titular), sin_tildes(texto)
+    for esta, otra, nuevo in ((BAJA, SUBE, "sube"), (SUBE, BAJA, "baja")):
+        if re.search(esta, t) and not re.search(esta, cuerpo) and re.search(otra, cuerpo):
+            corto = re.sub(r"(?i)\b(?:cierra|abre|cerró|abrió|va|cotiza|sigue)? ?(?:a la baja|al alza)\b", " " + nuevo, titular) if re.search(r"a la baja|al alza", t) else \
+                re.sub(r"(?i)\b(?:sube|baja|cae|avanza|aumenta|retrocede|desciende|crece)\b", nuevo, titular)
+            titular = " ".join(corto.split())
+            t = sin_tildes(titular)
+    for m in list(re.finditer(DELICADAS, t))[::-1]:
+        if m.group(0)[:5] in cuerpo:
+            continue
+        # Se quita desde el "por" o el "con" que trae esa palabra
+        antes = re.split(r"\s+(?:por|con|de|a|en|tras)\s+(?!.*\s(?:por|con|tras)\s)", titular[:m.start()], maxsplit=1)[0] if m.start() else ""
+        antes = re.sub(r"\s+(?:por|con|de|a|en|tras|y|la|el)$", "", antes.strip())
+        if len(antes.split()) >= 4:
+            titular = antes
+            t = sin_tildes(titular)
+        else:
+            print("OJO: el titular dice algo que no está en la noticia:", titular, "|", m.group(0))
+    return titular
+
+
 def corregir_titulares(partes):
     # Segunda lectura de TODOS los titulares: que se entiendan solos y no sean copia del medio
     originales = titulos_originales(partes)
@@ -835,6 +868,12 @@ def corregir_titulares(partes):
                     partes[int(n)]["titulo"] = nuevo
     except Exception as error:
         print("No pude repasar los titulares:", type(error).__name__, str(error)[:150])
+    for p in partes[1:-1]:
+        for campo in ("titulo", "gancho"):
+            bueno = titular_cierto(str(p.get(campo) or ""), p["texto"])
+            if bueno != (p.get(campo) or ""):
+                print(f"Titular corregido porque no era cierto: '{p[campo]}' -> '{bueno}'")
+                p[campo] = bueno
     for n, p in enumerate(partes):
         if se_parece(p["titulo"], originales[n]):
             print("OJO: titular muy parecido al del medio:", p["titulo"])
@@ -1165,8 +1204,8 @@ def foto_de_wikipedia(nombre, tema=""):
     if clave in cache:
         return cache[clave]
     lista = []
-    comun = {"action": "query", "format": "json", "redirects": 1, "prop": "pageimages|pageprops",
-             "piprop": "original|name", "ppprop": "disambiguation"}
+    comun = {"action": "query", "format": "json", "redirects": 1, "prop": "pageimages|pageprops|extracts",
+             "piprop": "original|name", "ppprop": "disambiguation", "exintro": 1, "explaintext": 1, "exchars": 500, "exlimit": 10}
     try:
         for idioma, extra in (("es", {"titles": nombre}),
                               ("es", {"generator": "search", "gsrsearch": f'intitle:"{nombre}" {tema}', "gsrlimit": 10}),
@@ -1189,6 +1228,8 @@ def foto_de_wikipedia(nombre, tema=""):
                     continue
             for p in sorted(paginas.values(), key=lambda x: x.get("index", 0)):
                 foto = p.get("original") or {}
+                if p.get("extract") and "disambiguation" not in p.get("pageprops", {}):
+                    quien_es.setdefault(nombre, p["extract"])
                 if "disambiguation" in p.get("pageprops", {}) or not foto.get("source"):
                     continue
                 archivo = p.get("pageimage", "")
@@ -1698,9 +1739,44 @@ def buscar_fotos(terminos, vistos, por_fuente, fuentes=("video", "foto", "openve
     return lista[:MAX_POR_NOTICIA]
 
 
-def fotos_de_persona(nombre, pista):
+# A qué se dedica cada quién: sirve para no confundir a dos personas que se llaman igual
+quien_es = {}       # nombre -> comienzo de su artículo de Wikipedia
+OFICIOS = {
+    "medico": r"medic[oa]s?\b|neurociruj|ciruj|psiquiatr|psicolog|enfermer|doctor[a]?\b|cardiolog|physician|surgeon|doctor|psychiatrist|nurse",
+    "deporte": r"futbolista|\bfutbol|delanter|mediocamp|volante|arquero|portero|entrenador|tecnico del|ciclista|tenista|atleta|boxeador|jugador|piloto|"
+               r"footballer|player|coach|cyclist|athlete|boxer|driver|calciatore|jogador|fussball",
+    "politica": r"president|ministr|canciller|senador|congresista|representante a la camara|diputad|alcald|gobernador|concejal|politic|embajador|diplomatic|"
+                r"candidat|secretari[oa] (?:general|de)|politician|minister|mayor of|governor|diplomat|canciller",
+    "justicia": r"abogad|juez|jueza|magistrad|fiscal|procurador|lawyer|judge|prosecutor|jurist",
+    "arte": r"actor|actriz|cantante|music[oa]\b|director de cine|escritor|pintor|modelo|presentador|actress|singer|musician|writer|painter|artist",
+    "armas": r"militar|general del|coronel|teniente|soldado|policia|guerriller|narcotrafic|cabecilla|disiden|comandante|military|officer|army",
+    "empresa": r"empresari|director ejecutivo|\bceo\b|banquer|dirigente|accionista|fundador|businessman|executive|entrepreneur|founder",
+    "ciencia": r"cientific|fisic[oa]\b|quimic[oa]\b|biolog|astronom|investigador|profesor|economista|ingenier|scientist|physicist|professor|economist|engineer",
+}
+PARECIDOS = ({"deporte", "empresa"}, {"politica", "justicia"}, {"politica", "armas"}, {"politica", "empresa"}, {"politica", "ciencia"}, {"medico", "ciencia"},
+             {"medico", "politica"}, {"empresa", "ciencia"}, {"politica", "arte"}, {"politica", "deporte"}, {"empresa", "justicia"}, {"ciencia", "arte"})
+
+
+def oficios_en(texto):
+    return {o for o, r in OFICIOS.items() if re.search(r"\b(?:ex)?-?(?:" + r + ")", sin_tildes(texto))}
+
+
+def es_otra_persona(nombre, lo_que_se_sabe):
+    # El neurocirujano Leopoldo Luque no es el futbolista Leopoldo Luque: si los oficios no cuadran, no se usa ninguna foto de ese nombre
+    noticia, articulo = oficios_en(lo_que_se_sabe), oficios_en(quien_es.get(nombre, ""))
+    return bool(noticia and articulo) and not any(a == b or {a, b} in PARECIDOS for a in noticia for b in articulo)
+
+
+def fotos_de_persona(nombre, pista, cargo=""):
     """Todas las fuentes libres para una persona, de la más segura a la menos."""
-    lista = foto_propia(nombre) + foto_de_wikipedia(nombre, pista)
+    lista = foto_propia(nombre)
+    if lista:
+        return [{**c, "persona": nombre} for c in lista]
+    lista = foto_de_wikipedia(nombre, pista)
+    # Primero manda el cargo que dice la noticia; la pista de la IA solo si no hay cargo
+    if es_otra_persona(nombre, cargo if oficios_en(cargo) else f"{cargo} {pista}"):
+        print(f"   OJO: el {nombre} de Wikipedia es otra persona ({quien_es[nombre][:90]}...): no uso esas fotos")
+        return []
     if not lista:
         lista += foto_de_wikidata(nombre, pista)
     lista += [x for x in candidatos_wiki(f'"{nombre}"') if nombre_completo_en(nombre, x["id"])]
@@ -1786,7 +1862,7 @@ def material_de_parte(parte, segundos=30):
     seguras, dudosas, vistos = [], [], set()
     for nombre in parte["personajes"]:
         agregados = 0
-        candidatas, de_equipo = fotos_de_persona(nombre, parte["pistas"].get(nombre, "")), set()
+        candidatas, de_equipo = fotos_de_persona(nombre, parte["pistas"].get(nombre, ""), parte["cargos"].get(nombre, "")), set()
         if parte.get("equipos") and not parte["equipos"][0].get("empresa"):
             con_equipo = foto_de_jugador(nombre, parte["equipos"])
             de_equipo = {x["id"] for x in con_equipo}
@@ -1798,7 +1874,7 @@ def material_de_parte(parte, segundos=30):
                     de_equipo = {candidatas[0]["id"]}
         for c in candidatas:
             clave = (c["tipo"], c["id"])
-            if clave in vistos or agregados == 2:
+            if clave in vistos or agregados == 4:
                 continue
             if c["id"] in de_equipo:
                 seguras.append(c)
@@ -2162,7 +2238,7 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
             sitio = parte["lugar"].split(",")[0]
             poner(momento_de(sitio, parte, segundo, antes, inicio, largo), mapa)
     for c in aprobados:
-        if c.get("persona") and c["persona"] not in vistas and len(plan) < cantidad - (cantidad > 3):
+        if c.get("persona") and c["persona"] not in vistas and (c["tipo"], c["id"]) not in usados and len(plan) < cantidad - (cantidad > 3):
             vistas.add(c["persona"])
             poner(momento_de(c["persona"], parte, segundo, antes, inicio, largo), c)
     # Personas nombradas que no tienen foto libre: ficha con su nombre (máximo 2 por noticia)
@@ -2175,6 +2251,13 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
             fichas += 1
             if fichas == 2:
                 break
+    # De quién trata la noticia (está en el titular): se le pone una segunda foto si nadie más se nombra enseguida
+    for quien in [x for x in vistas if palabras_de(x)[-1] in palabras_de(parte["titulo"])]:
+        otra = next((c for c in aprobados if c.get("persona") == quien and (c["tipo"], c["id"]) not in usados
+                     and not any(c is x for x in plan.values())), None)
+        cuando = next((momentos[k] for k, x in plan.items() if isinstance(x, dict) and x.get("persona") == quien and k in momentos), None)
+        if otra and cuando is not None and cuando + 7 < largo and len(plan) < cantidad - 1 and not any(cuando < m < cuando + 7 for m in momentos.values()):
+            poner(inicio + cuando + 4, otra)
     for n, b in enumerate(parte.get("banderas") or []):
         if len(plan) < cantidad - 1:
             archivo = toma_bandera(str(b["codigo"]), f"bandera_{indice:02d}_{n}.jpg")
@@ -3130,7 +3213,12 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
         # Una persona solo si ese titular la nombra
         lista = [c for c in lista if not c.get("persona") or palabras_de(c["persona"])[-1] in palabras_de(titular)] or lista
         libres = [c for c in lista if (c["tipo"], c["id"]) not in usados]
-        for c in libres[:3]:
+        # La foto de una persona se guarda para cuando la nombran: en el saludo solo va si a esa persona le quedan otras
+        cuantas = {}
+        for c in libres:
+            cuantas[c.get("persona")] = cuantas.get(c.get("persona"), 0) + 1
+        libres = [c for c in reversed(libres) if c.get("persona") and cuantas[c["persona"]] > 1] + [c for c in libres if not c.get("persona")]
+        for c in libres[:4]:
             archivo = bajar(900 + i, c)
             if archivo:
                 tipo, persona = c["tipo"], c.get("persona") or ""
@@ -3856,7 +3944,18 @@ def principal():
                 archivo = plan[k]
             elif k in plan:
                 archivo = bajar(numero, plan[k])
-                if archivo:
+                if not archivo and plan[k].get("persona"):
+                    # Esa foto falló: otra de la MISMA persona; si no hay, la ficha con su nombre, nunca una imagen cualquiera
+                    for c in [c for c in aprobados if c.get("persona") == plan[k]["persona"] and (c["tipo"], c["id"]) not in usados]:
+                        archivo = bajar(numero, c)
+                        if archivo:
+                            plan[k] = c
+                            break
+                    quien = plan[k]["persona"]
+                    if not archivo and parte["cargos"].get(quien):
+                        plan[k] = archivo = ficha_sin_foto(quien, parte["cargos"][quien], f"ficha_{indice:02d}_{numero}.jpg")
+                        print("Sin otra foto, va ficha con el nombre:", quien)
+                if archivo and isinstance(plan[k], dict):
                     persona = plan[k].get("persona")
                     print(f"Toma {numero}: '{persona or parte['escenas'][plan[k]['escena']]}' cuando se nombra")
                     tipo, credito = plan[k]["tipo"], plan[k].get("credito", "")

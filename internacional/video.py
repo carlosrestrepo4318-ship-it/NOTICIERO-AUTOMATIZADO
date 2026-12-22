@@ -22,6 +22,7 @@ def cambiar(antes, despues, obligatorio=True):
 
 
 # ---------- Colores: negro, grafito y dorado ----------
+cambiar("PUESTO_CENTRAL = 6", "PUESTO_CENTRAL = 7")
 cambiar("ROJO = (225, 6, 44)", "ROJO = (164, 124, 44)")
 cambiar("ROJO_OSCURO = (150, 0, 24)", "ROJO_OSCURO = (112, 82, 26)")
 cambiar("AZUL_NOCHE = (6, 12, 26)", "AZUL_NOCHE = (9, 11, 16)")

@@ -218,6 +218,17 @@ class Cobertura:
         return self.guardado[titulo]
 
 
+DE_COLOMBIA = (r"\b(?:colombia\w*|bogota\w*|medellin|antioquia|antioqueñ\w+|cali|valle del cauca|barranquilla\w*|cartagena de indias|bucaramanga|cucuta|pereira|manizales|ibague|"
+               r"neiva|villavicencio|santa marta|valledupar|monteria|sincelejo|popayan|tunja|boyaca|cundinamarca|cauca|nariño|tolima|huila|caqueta|"
+               r"putumayo|arauca|casanare|catatumbo|norte de santander|choco|quindio|risaralda|guaviare|guajira|magdalena medio|uraba|tumaco|buenaventura|soacha|"
+               r"de la espriella|petro|ecopetrol|dian|banco de la republica|casa de nariño|transmilenio|icbf|clan del golfo|disidencias|eln|dane)\b")
+
+
+def es_nacional(texto):
+    plano = "".join(x for x in unicodedata.normalize("NFD", texto.lower().replace("ñ", "\0")) if not unicodedata.combining(x)).replace("\0", "ñ")
+    return bool(re.search(DE_COLOMBIA, plano))
+
+
 def noticias_con_contexto():
     secciones, leidas = [], {}
     titulos = [tuple(reversed(re.sub(r"^- \(hace \d+ h\) ", "", t).rsplit(" - ", 1))) for t in "\n".join(
@@ -234,6 +245,9 @@ def noticias_con_contexto():
         for (medio, direccion), respuesta in zip(fuentes, respuestas):
             # Los descubrimientos no salen todos los días: en ciencia se aceptan noticias de hasta 4 días
             entradas = [e for e in respuesta if es_reciente(e, 4 if nombre == "CIENCIA" else 1) and e.get("title")]
+            if nombre == "ECONOMÍA" and medio == "Infobae":
+                # Esa lista es la de Argentina: solo sirve lo que habla de Colombia
+                entradas = [e for e in entradas if es_nacional(sin_etiquetas(f"{e.title} {e.get('summary', '')}"))]
             print(f"{nombre}: {len(entradas)} noticias de hoy en {direccion}")
             leidas[nombre].append([(medio, e) for e in entradas])
             titulos += [(medio, e.title) for e in entradas]
@@ -393,14 +407,16 @@ en cada tema, exactamente en este orden:
 Primero escoge 3 nacionales (de Colombia) y 3 internacionales, y compáralas entre sí. De esas 6:
 - LA MÁS IMPORTANTE DE TODAS es la NOTICIA CENTRAL y va de SEXTA, en el centro del noticiero, para que la gente se
   quede. Importante es lo que afecta a más gente o cambia más las cosas, no lo más escandaloso.
-- LA SEGUNDA MÁS IMPORTANTE va de PRIMERA.
-- Las otras cuatro van de segunda a quinta: primero las nacionales y después las internacionales.
+- Las otras cinco van de primera a quinta: PRIMERO TODAS LAS NACIONALES (la más importante de ellas abre el noticiero) y DESPUÉS las
+  internacionales. El noticiero NUNCA abre con una noticia internacional.
+En cada nacional di el departamento, la ciudad o la palabra Colombia. Es nacional solo lo que pasa en Colombia o le pasa a su gobierno.
 La noticia central puede tener hasta 85 palabras, sin contar su cierre. No digas que es la más importante ni que es la central.
 7: una económica, de las que le tocan el bolsillo a la gente en Colombia (dólar, precios, salario, empleo,
-impuestos, tasas, combustibles, empresas). Que no repita ninguna de las nacionales. Las cifras, solo las del material.
+impuestos, tasas, combustibles, empresas). TIENE que ser de Colombia: nunca el dólar, los precios ni la bolsa de otro país (si dice
+"Banco Nación", "dólar blue" o "mayorista", es de Argentina: no sirve). Que no repita ninguna de las nacionales. Las cifras, solo las del material.
 8 y 9: dos de fútbol nacional (equipos, liga, selección o jugadores colombianos). Solo si no hay
 dos de fútbol, una puede ser de otro deporte colombiano importante.
-10 y 11: dos de fútbol internacional.
+10 y 11: dos de fútbol internacional. Si es de un jugador, di su nombre; si el material no lo trae, escoge otra noticia.
 12: una de medicina o salud.
 13: una de ciencia (descubrimientos, espacio, naturaleza, investigación).
 14: una de tecnología.
@@ -506,6 +522,13 @@ def escribir_con_gemini(limite):
                 respuesta = r.json()["candidates"][0]
                 texto = "".join(p.get("text", "") for p in respuesta["content"]["parts"] if not p.get("thought")).strip()
                 cuantas = cuantas_noticias(texto)
+                # Tres nacionales y la económica: por lo menos cuatro de Colombia en las siete primeras
+                de_aqui = sum(es_nacional(p) for p in [p for p in texto.split("\n") if len(p.strip()) > 120 and "Bienvenidos" not in p][:7])
+                if cuantas >= 14 and de_aqui < 4 and cortos < 2:
+                    cortos += 1
+                    mejor = mejor if cuantas_noticias(mejor) >= 14 else texto
+                    print(f"   Solo trae {de_aqui} noticias de Colombia al comienzo; pruebo otra vez")
+                    continue
                 if "Hasta mañana" in texto[-200:] and (cuantas >= 14 or (cuantas >= NOTICIAS_MINIMAS and cortos >= 2)):
                     return texto, texto
                 cortos += 1
@@ -618,13 +641,25 @@ MATERIAL:
     return guion
 
 
+def nacionales_primero(parrafos, puesto, segunda):
+    # Del primer puesto hasta antes de la central: primero las de Colombia y después las del mundo. Nunca abre una internacional
+    antes = parrafos[1:puesto]
+    antes.sort(key=lambda p: (not es_nacional(p), p is not segunda))
+    print("Orden de las primeras:", ["nacional" if es_nacional(p) else "internacional" for p in antes], "| central:",
+          "nacional" if es_nacional(parrafos[puesto]) else "internacional")
+    return [parrafos[0]] + antes + parrafos[puesto:]
+
+
 def acomodar_central(guion, puesto):
     # El primer titular del saludo es la noticia central: tiene que ir en su puesto, en el centro. La del segundo titular va de primera
     parrafos = [p.strip() for p in guion.split("\n") if p.strip()]
     saludo = parrafos[0].split("Estos son los titulares.")[-1]
     if len(saludo) < 40:
         # Los titulares pueden venir en renglones aparte
-        return guion
+        aqui = puesto + max(0, len(parrafos) - 2 - 14)
+        if aqui == puesto and puesto < len(parrafos) - 1:
+            parrafos = nacionales_primero(parrafos, puesto, None)
+        return "\n\n".join(parrafos)
     titulares_dichos = [t for t in re.split(r"(?<=[.!?])\s+", saludo) if len(t) > 15]
     puesto += max(0, len(parrafos) - 2 - 14)
 
@@ -634,11 +669,13 @@ def acomodar_central(guion, puesto):
         mejor = max(notas, default=(0, 0))
         return -mejor[1] if mejor[0] >= 3 else None
 
-    for titular, destino in zip(titulares_dichos[:2], (puesto, 1)):
-        n = cual(titular)
-        if n and n != destino and destino < len(parrafos) - 1:
-            print(f"Orden: la noticia {n} pasa al puesto {destino}:", titular[:80])
-            parrafos[n], parrafos[destino] = parrafos[destino], parrafos[n]
+    n = cual(titulares_dichos[0]) if titulares_dichos else None
+    if n and n != puesto and puesto < len(parrafos) - 1:
+        print(f"Orden: la noticia {n} pasa al puesto {puesto}:", titulares_dichos[0][:80])
+        parrafos.insert(puesto, parrafos.pop(n))     # las demás conservan su orden
+    n = cual(titulares_dichos[1]) if len(titulares_dichos) > 1 else None
+    if puesto < len(parrafos) - 1:
+        parrafos = nacionales_primero(parrafos, puesto, parrafos[n] if n else None)
     return "\n\n".join(parrafos)
 
 
