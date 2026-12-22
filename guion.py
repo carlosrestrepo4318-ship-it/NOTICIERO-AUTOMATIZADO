@@ -97,13 +97,15 @@ FUENTES = [
                         ("El País de Cali", arc("elpais.com.co", "colombia")),
                         ("El Heraldo", arc("elheraldo.co", "colombia")),
                         ("El Tiempo", ELTIEMPO + "politica.xml"), ("El Tiempo", ELTIEMPO + "justicia.xml")]),
-    ("INTERNACIONALES", 11, [("BBC Mundo", "https://feeds.bbci.co.uk/mundo/rss.xml"),
+    ("INTERNACIONALES", 16, [("BBC Mundo", "https://feeds.bbci.co.uk/mundo/rss.xml"),
                              ("DW", "https://rss.dw.com/xml/rss-sp-all"),
                              ("Noticias ONU", "https://news.un.org/feed/subscribe/es/news/all/rss.xml"),
                              ("Euronews", "https://es.euronews.com/rss"),
                              ("France 24", "https://www.france24.com/es/rss"), ("RFI", "https://www.rfi.fr/es/rss"),
                              ("Europa Press", "https://www.europapress.es/rss/rss.aspx?ch=00069"),
                              ("ABC", "https://www.abc.es/rss/2.0/internacional/"),
+                             ("ANSA (Italia)", "https://www.ansa.it/sito/notizie/mondo/mondo_rss.xml"),
+                             ("Meduza (Rusia)", "https://meduza.io/rss/en/all"),
                              ("La Nación (Argentina)", arc("lanacion.com.ar", "el-mundo")),
                              ("El Comercio (Perú)", "https://elcomercio.pe/arcio/rss/category/mundo/"),
                              ("La Tercera (Chile)", arc("latercera.com", "mundo")),
@@ -229,7 +231,8 @@ def contexto(letras):
     for nombre, noticias in CONTEXTO:
         if noticias:
             texto += f"\n{nombre}:\n"
-        for titulo, medio, cuerpo in noticias:
+        # A Groq, que aguanta poco, se le mandan menos
+        for titulo, medio, cuerpo in noticias[:11 if letras < 300 else 99]:
             texto += f"- {titulo} ({medio}). {cuerpo[:letras]}\n"
     return texto
 
@@ -310,6 +313,7 @@ dos de fútbol, una puede ser de otro deporte colombiano importante.
 Nada de farándula, espectáculos, entretenimiento, horóscopos, ofertas ni consejos.
 En las internacionales di siempre en qué país pasó. Si dos medios dan versiones o cifras distintas del mismo hecho, usa la que
 den las fuentes oficiales y di quién la dio.
+Parte del material viene en italiano o inglés: cuéntalo en buen español, sin traducir palabra por palabra.
 Una noticia que sale en varios medios suele ser más importante.
 Cada noticia va en su propio párrafo, de 3 a 4 frases cortas: entre 55 y 65 palabras, y nunca más
 de 75. Corta pero explicada: qué pasó y dónde, por qué pasó o qué venía de antes, y a quién afecta
@@ -546,6 +550,30 @@ for parrafo in [p for p in guion.split("\n") if len(p.strip()) > 160]:
     nota, titulo = max(notas, default=(0, ""))
     if nota >= 6:
         usadas.append({"inicio": parrafo.strip()[:60], "titulo": titulo, "medio": ENLACES[titulo][0], "enlace": ENLACES[titulo][1]})
+sin_fuente = [x.strip() for x in guion.split("\n") if len(x.strip()) > 160]
+sin_fuente = [x for x in sin_fuente[1:] if not any(x.startswith(u["inicio"][:50]) for u in usadas)]
+if sin_fuente:
+    # Las que vienen en otro idioma no se pueden emparejar por palabras: se le pregunta a Gemini
+    titulos = [t for _, noticias in CONTEXTO for t, _, _ in noticias]
+    pregunta = ("Abajo hay noticias en español (N) y una lista de títulos de prensa en varios idiomas (T). Di de qué título salió cada "
+                'noticia. Devuelve solo un JSON como {"N1": 23}. Si ninguno habla del mismo hecho, pon 0. No adivines.\n\n'
+                + "\n".join(f"N{n}: {x}" for n, x in enumerate(sin_fuente, 1)) + "\n\n"
+                + "\n".join(f"T{n}: {t}" for n, t in enumerate(titulos, 1)))
+    for este_modelo in ("gemini-flash-lite-latest", modelo):
+        try:
+            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{este_modelo}:generateContent",
+                              headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]}, timeout=120,
+                              json={"contents": [{"parts": [{"text": pregunta}]}],
+                                    "generationConfig": {"responseMimeType": "application/json"}})
+            datos = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+            for n, x in enumerate(sin_fuente, 1):
+                cual = str(datos.get(f"N{n}", 0)).lstrip("T")
+                if cual.isdigit() and 1 <= int(cual) <= len(titulos):
+                    t = titulos[int(cual) - 1]
+                    usadas.append({"inicio": x[:60], "titulo": t, "medio": ENLACES[t][0], "enlace": ENLACES[t][1]})
+            break
+        except Exception as error:
+            print("No pude emparejar fuentes con", este_modelo, type(error).__name__)
 with open("fuentes.json", "w", encoding="utf-8") as f:
     json.dump(usadas, f, ensure_ascii=False)
 print("Fuentes usadas:", [u["medio"] for u in usadas])
