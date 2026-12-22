@@ -205,7 +205,17 @@ def duracion(archivo):
         ["ffprobe", "-v", "error", "-show_entries", "format=duration",
          "-of", "default=noprint_wrappers=1:nokey=1", archivo],
         capture_output=True, text=True)
-    return float(salida.stdout.strip())
+    try:
+        return float(salida.stdout.strip())
+    except ValueError:
+        return 0.0  # hay videos que no dicen cuánto duran
+
+
+def video_sirve(archivo):
+    # Saca un cuadro de prueba: si no se puede, ese video está dañado y no se usa
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", archivo, "-frames:v", "1", "-f", "null", "-"],
+                       capture_output=True, text=True, timeout=60)
+    return r.returncode == 0 and not (r.stderr or "").strip().startswith("Output file is empty")
 
 
 def limpiar(texto):
@@ -663,7 +673,7 @@ def foto_de_wikipedia(nombre, tema=""):
                 if "disambiguation" in p.get("pageprops", {}) or not foto.get("source"):
                     continue
                 archivo = p.get("pageimage", "")
-                if foto.get("width", 0) < 400 or not foto["source"].lower().endswith((".jpg", ".jpeg", ".png")):
+                if foto.get("width", 0) < 400 or not foto["source"].split("?")[0].lower().endswith((".jpg", ".jpeg", ".png")):
                     continue
                 lista.append({"tipo": "foto", "id": "wiki:" + archivo.replace("_", " "), "enlace": foto["source"],
                               "mini": None, "pequeno": None, "persona": nombre,
@@ -1055,6 +1065,10 @@ def fotos_de_persona(nombre, pista):
     if not lista:
         # Fotos oficiales publicadas con licencia libre (muchas presidencias y ministerios usan Flickr)
         lista += [x for x in candidatos_openverse(nombre) if nombre_completo_en(nombre, x.get("credito", "").split(" - ")[0])]
+    if not lista and len(nombre.split()) > 1:
+        lista += [x for x in candidatos_wiki(nombre) if nombre_completo_en(nombre, x["id"])]
+    if not lista:
+        print(f"   Sin foto de {nombre}: Wikipedia, Wikidata y Commons ({len(candidatos_wiki(nombre))} archivos vistos)")
     return [{**c, "persona": nombre} for c in lista]
 
 
@@ -1157,12 +1171,28 @@ def descargar(enlace, nombre):
 ultimo_credito = ""
 
 
+def foto_sirve(archivo):
+    try:
+        with Image.open(archivo) as foto:
+            foto.convert("RGB").save(archivo, "JPEG", quality=93)
+        return True
+    except Exception:
+        return False
+
+
 def bajar(numero, c):
     global ultimo_credito
     ultimo_credito = c.get("credito", "")
     usados.add((c["tipo"], c["id"]))
     extension = ".mp4" if c["tipo"] == "video" else ".jpg"
-    archivo = descargar(c["enlace"], f"material_{numero:03d}{extension}")
+    try:
+        archivo = descargar(c["enlace"], f"material_{numero:03d}{extension}")
+        if archivo and (not video_sirve(archivo) if c["tipo"] == "video" else not foto_sirve(archivo)):
+            print("Archivo dañado, uso otro:", c["id"])
+            archivo = None
+    except Exception as error:
+        print("No sirvió", c["id"], type(error).__name__)
+        archivo = None
     if archivo and c.get("credito") and c["credito"] not in creditos:
         creditos.append(c["credito"])
     return archivo
@@ -1975,8 +2005,11 @@ def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_sua
                ["-i", capa, "-filter_complex", filtro, "-map", "[v]", "-an",
                 "-frames:v", str(cuadros), "-r", str(FPS),
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", salida])
-    resultado = subprocess.run(comando, capture_output=True, text=True)
-    if resultado.returncode != 0:
+    try:
+        resultado = subprocess.run(comando, capture_output=True, text=True, timeout=240)
+    except subprocess.TimeoutExpired:
+        resultado = subprocess.CompletedProcess(comando, 1, "", "se demoró demasiado")
+    if resultado.returncode != 0 or duracion(salida) < cuadros / FPS - 0.2:
         print("Falló la toma", numero, tipo, resultado.stderr[-300:])
         if tipo != "color":
             return hacer_toma(numero, "color", None, cuadros, capa, entra_suave, sale_suave)
@@ -2210,7 +2243,7 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
             base = "[0:v]setsar=1[b];"
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error"] + entrada + ["-i", encima, "-filter_complex",
                         base + "[b][1:v]overlay=0:0,format=yuv420p[v]", "-map", "[v]", "-an", "-frames:v", str(t["cuadros"]),
-                        "-r", str(FPS), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", salida], check=True)
+                        "-r", str(FPS), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", salida], check=True, timeout=240)
         piezas.append(salida)
     with open(f"v_{indice:02d}.txt", "w") as lista:
         lista.write("".join(f"file '{p}'\n" for p in piezas))
@@ -2223,7 +2256,7 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
                     f"[0:v]pad=1080:1920:0:{arriba}[p];[p][1:v]overlay=0:0,ass=sub_{indice:02d}.ass,format=yuv420p[v];"
                     f"[2:a]apad=pad_dur=0.4[a]", "-map", "[v]", "-map", "[a]", "-t", f"{largo + 0.3:.2f}",
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "aac", "-b:a", "160k",
-                    "-movflags", "+faststart", salida], check=True)
+                    "-movflags", "+faststart", salida], check=True, timeout=600)
     return salida
 
 
