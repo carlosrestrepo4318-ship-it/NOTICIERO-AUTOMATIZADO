@@ -189,7 +189,9 @@ NEUTRAS_COLOMBIA = ["bogota", "colombia landscape", "medellin city", "cartagena 
 PROHIBIDAS = ["anchor", "presenter", "newsreader", "news reader", "reporter", "journalist",
               "broadcaster", "broadcast", "announcer", "host", "avatar", "studio",
               "television", "tv news", "newsroom", "interview", "speaker", "spokesman",
-              "spokeswoman", "talking", "vlog", "vlogger", "webcam", "teleprompter"]
+              "spokeswoman", "talking", "toy", "toys", "lego", "foosball", "table soccer", "table football", "tabletop", "kicker table",
+              "american football", "nfl", "super bowl", "us army", "u.s. army", "usa flag", "american flag", "nypd", "figurine", "figurines", "miniature", "action figure", "doll",
+              "cartoon", "illustration", "clipart", "3d render", "videogame", "video game", "cosplay", "vlog", "vlogger", "webcam", "teleprompter"]
 DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
@@ -283,6 +285,10 @@ Bogota", "archivo": "Estadio El Campín", "stock": "soccer stadium"}; {"palabra"
 club", "archivo": "hinchas Independiente Santa Fe", "stock": "soccer fans"}; {"palabra": "inteligencia", "ver": "spy
 surveillance room", "archivo": "agencia de inteligencia", "stock": "surveillance spy"}. Si el lugar es el Valle, muestra el
 Valle; si es Alemania, Alemania. Nunca pidas presentadores, periodistas ni estudios de televisión.
+Sé MUY estricto y concreto: equipos con su nombre ("Real Betis jugadores", "Boyacá Chicó"), el ejército de ESE país
+("Ejército Nacional de Colombia soldados"), nunca algo genérico cuando el párrafo da un nombre. Si habla de fútbol,
+en "stock" pon "soccer", nunca "football". Si hay heridos o muertos, muestra la atención: ambulancia, hospital, helicóptero
+de evacuación médica; nunca sangre, cuerpos, ni explosiones o fuego en lugar de las personas.
 "banderas": países que nombra el párrafo distintos de Colombia, máximo 2, los más importantes para la noticia:
 {"codigo": código de dos letras, "palabra": la palabra exacta donde se nombra}. Si no hay, [].
 "lugar": si es un hecho que pasó en un sitio concreto, ese sitio para un mapa, del más pequeño al más grande, por ejemplo
@@ -513,7 +519,7 @@ def candidatos(tipo, termino):
                     mini = v.get("tiny") or {}
                     enlace = medio.get("url") or chico.get("url")
                     if enlace:
-                        lista.append({"tipo": "video", "id": h["id"], "enlace": enlace,
+                        lista.append({"tipo": "video", "id": h["id"], "enlace": enlace, "tags": h.get("tags", ""),
                                       "mini": mini.get("thumbnail") or chico.get("thumbnail")
                                       or medio.get("thumbnail"),
                                       "pequeno": mini.get("url") or chico.get("url") or enlace})
@@ -529,7 +535,7 @@ def candidatos(tipo, termino):
                     if not permitido(h.get("tags")):
                         continue
                     if h.get("largeImageURL"):
-                        lista.append({"tipo": "foto", "id": h["id"],
+                        lista.append({"tipo": "foto", "id": h["id"], "tags": h.get("tags", ""),
                                       "enlace": h["largeImageURL"],
                                       "mini": h.get("webformatURL") or h.get("previewURL"),
                                       "pequeno": None})
@@ -663,7 +669,8 @@ def foto_de_wikipedia(nombre, tema=""):
     try:
         for idioma, extra in (("es", {"titles": nombre}),
                               ("es", {"generator": "search", "gsrsearch": f'intitle:"{nombre}" {tema}', "gsrlimit": 10}),
-                              ("en", {"titles": nombre})):
+                              ("en", {"titles": nombre}), ("pt", {"titles": nombre}), ("it", {"titles": nombre}),
+                              ("fr", {"titles": nombre}), ("de", {"titles": nombre})):
             r = pedir_wiki(f"https://{idioma}.wikipedia.org/w/api.php", {**comun, **extra})
             if r.status_code != 200:
                 print("Wikipedia respondió", r.status_code)
@@ -746,12 +753,12 @@ def candidatos_pexels(termino):
             archivos = [a for a in v.get("video_files", []) if 700 <= (a.get("height") or 0) <= 1080]
             if archivos:
                 lista.append({"tipo": "video", "id": f"pexels:{v['id']}", "enlace": archivos[0]["link"],
-                              "mini": v.get("image"), "pequeno": None})
+                              "mini": v.get("image"), "pequeno": None, "tags": v.get("url", "").replace("-", " ")})
         r = requests.get("https://api.pexels.com/v1/search", headers=cabeza, timeout=30,
                          params={"query": termino, "per_page": 6, "orientation": "landscape"})
         for f in r.json().get("photos", []) if r.status_code == 200 else []:
             lista.append({"tipo": "foto", "id": f"pexelsf:{f['id']}", "enlace": f["src"]["large2x"],
-                          "mini": f["src"]["medium"], "pequeno": None})
+                          "mini": f["src"]["medium"], "pequeno": None, "tags": f.get("alt") or ""})
         if r.status_code != 200:
             print("Pexels respondió", r.status_code)
     except Exception as error:
@@ -787,7 +794,7 @@ def miniatura(c):
 PESOS_CLIP = ("https://github.com/mlfoundations/open_clip/releases/download/v0.2-weights/"
               "vit_b_32-quickgelu-laion400m_e32-46683a32.pt")
 HUELLA_CLIP = "46683a32721d5c68911153698992361285d20ca690bb4f317c11e45c03d798fa"
-SIRVEN_MINIMO = 0.23        # parecido mínimo entre la foto y el tema de la noticia
+SIRVEN_MINIMO = 0.245        # parecido mínimo entre la foto y el tema de la noticia
 # Lo que nunca debe salir: si una foto se parece más a esto que a la noticia, se descarta
 DESCARTAR = ["a tv news anchor sitting at a desk in a studio", "a journalist holding a microphone",
              "a person talking to the camera", "a company logo", "a page full of text", "a poster with big letters",
@@ -795,6 +802,45 @@ DESCARTAR = ["a tv news anchor sitting at a desk in a studio", "a journalist hol
              "a mountain landscape", "a flower", "a cat or a dog", "a plate of food", "a priest", "a wedding",
              "a woman posing for a portrait", "a portrait of a man in a suit", "a man giving a speech at a podium", "a beach at sunset", "a sports ball on the grass",
              "an office desk with a laptop"]
+# Para saber si una foto es de un lugar (calle, paisaje) o de un objeto, un interior o personas de cerca
+LUGARES = ["a landscape with mountains", "a city street", "a road or highway outdoors", "a city skyline",
+           "the outside of a building", "a small town or village", "a river or lake", "houses in a neighborhood",
+           "an aerial view of a city", "a forest", "traffic on an avenue", "a harbor or beach",
+           # y lo oficial, que cambia en cada país: patrullas, uniformes, billetes
+           "a police car", "police officers in uniform", "soldiers in uniform", "an ambulance or fire truck",
+           "a street sign or traffic sign", "a flag on a building", "a school bus", "dollar bills",
+           "a parliament or government building", "a courthouse"]
+NO_LUGARES = ["a close-up of an object", "people inside a room", "hands holding something", "an indoor room",
+              "a group of people up close", "a football match on a field", "an athlete playing", "a hospital interior",
+              "a phone or computer screen", "a concert stage", "documents on a desk", "a fan crowd in a stadium",
+              "machinery or electronics", "food and products"]
+SITIOS_COLOMBIA = set("""colombia colombian colombiana colombiano colombianos colombianas bogota medellin cali barranquilla
+cartagena bucaramanga cucuta pereira manizales armenia ibague neiva pasto popayan tunja villavicencio monteria sincelejo
+valledupar riohacha quibdo leticia florencia yopal arauca mocoa segovia buenaventura antioquia cundinamarca boyaca santander
+tolima huila narino choco putumayo caqueta guaviare casanare magdalena bolivar atlantico cesar guajira quindio risaralda
+caldas cordoba sucre transmilenio monserrate guatape salento""".split())
+
+
+def es_del_lugar(c, parte):
+    # Hay una prueba escrita (etiquetas, título o nombre del archivo) de que la foto es del país de la noticia
+    escrito = set(palabras_de(f"{c.get('tags', '')} {c['id']} {c.get('credito', '')}"))
+    claves = {w for w in palabras_de(parte["pais"] + " " + parte.get("lugar", "")) if len(w) > 3} - {"united", "states", "city"}
+    if es_colombia(parte["pais"]):
+        claves |= SITIOS_COLOMBIA - {"armenia", "bolivar", "cordoba", "florencia", "segovia", "sucre", "caldas", "cesar"}
+    if parte["pais"].lower() in ("united states", "usa"):
+        claves |= {"usa", "america", "american", "washington", "york"}
+    return bool(escrito & claves)
+
+
+# Esto se descarta SIEMPRE, aunque la noticia hable de lo mismo: soldados de juguete no son soldados
+FALSAS = ["plastic toy soldiers", "small toy figures", "a toy car", "a lego figure", "a miniature scale model",
+          "a screenshot of a video game", "a 3d render of a character", "an illustration or drawing",
+          "a child playing with toys", "a wax figure", "a person in a costume",
+          "a foosball table", "a table football game", "a board game", "american football players with helmets",
+          "a statue"]
+# En noticias de Colombia, la gente también tiene que ser de Colombia
+GENTE = ["a group of people up close", "people inside a room", "a family at home", "a business meeting",
+         "a man driving a car", "people walking"]
 # En las noticias de Colombia tampoco sirven fotos que se vean de otra parte del mundo
 OTRO_PAIS = ["a european town with old buildings", "a snowy winter landscape", "a street in europe",
              "an icy highway in winter", "a wide freeway with many lanes", "american soldiers in the desert", "soldiers in the snow", "a street in asia",
@@ -858,6 +904,7 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
         temas = escenas + [b for b in [parte.get("descripcion")] + parte["busquedas"] if b]
         evitar = [e for e in DESCARTAR if not any(p in " ".join(temas).lower()
                   for p in e.replace("a ", " ").split() if len(p) > 4)]
+        evitar += FALSAS
         if es_colombia(parte["pais"]):
             evitar += OTRO_PAIS
         with torch.no_grad():
@@ -875,10 +922,23 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             f = modelo.encode_image(torch.stack(fotos))
             f = f / f.norm(dim=-1, keepdim=True)
             parecido = f @ t.T
+            # ¿Es la foto de un lugar? Entonces tiene que ser del país de la noticia
+            tl = modelo.encode_text(tokens([f"a photo of {x}" for x in LUGARES + NO_LUGARES]))
+            sl = f @ (tl / tl.norm(dim=-1, keepdim=True)).T
+            if es_colombia(parte["pais"]):
+                tg = modelo.encode_text(tokens([f"a photo of {x}" for x in GENTE]))
+                gente = (f @ (tg / tg.norm(dim=-1, keepdim=True)).T).max(dim=1).values
+            es_lugar = sl[:, :len(LUGARES)].max(dim=1).values > sl[:, len(LUGARES):].max(dim=1).values
+            if es_colombia(parte["pais"]):
+                es_lugar = es_lugar | (gente >= sl.max(dim=1).values)
             bueno, cual = parecido[:, :len(temas)].max(dim=1)
             malo = parecido[:, len(temas):].max(dim=1).values
         notas = []
+        ajenas = 0
         for fila, (b, m, i, t) in enumerate(zip(bueno, malo, cuales, cual)):
+            if bool(es_lugar[fila]) and not es_del_lugar(validos[i], parte):
+                ajenas += 1
+                continue
             origen = validos[i].get("origen")
             if origen is not None and origen < len(escenas):
                 # Si se encontró buscando "Estadio El Campín", es de esa escena aunque se parezca a otra.
@@ -896,7 +956,8 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             if b >= SIRVEN_MINIMO and b + extra > m:
                 notas.append((float(b) + extra, i, int(t)))
         notas.sort(reverse=True)
-        print(f"CLIP dejó {len(notas)} de {len(validos)} para: {parte['titulo']}")
+        print(f"CLIP dejó {len(notas)} de {len(validos)} para: {parte['titulo']}"
+              f" (quité {ajenas} de lugares sin prueba de ser de {parte['pais']})")
         # Se reparte entre las escenas, para que se vea el bus, los pasajeros y los soldados,
         # y no nueve fotos de lo mismo
         por_tema = {}
@@ -960,7 +1021,9 @@ def revisar_fotos(parte, lista):
             "policías y multitudes solo sirven si pueden ser de Colombia o de un país latinoamericano "
             "parecido: montaña verde, trópico, pueblo andino. Descarta los que parezcan de Europa, "
             "Estados Unidos, Asia o Medio Oriente, la nieve, los desiertos, los uniformes o banderas "
-            "extranjeros y los letreros en otro idioma. Si tienes duda del país, descarta. ")
+            "extranjeros y los letreros en otro idioma. Las personas y vehículos con apariencia de Estados "
+            "Unidos o Europa tampoco sirven. Sé muy estricto: es mejor aprobar 2 buenas que 6 dudosas. "
+            "Si tienes duda del país, descarta. ")
     else:
         regla_pais = (
             "Esta noticia ocurre en " + pais + ". Solo sirven imágenes que se vean de ese país "
@@ -979,6 +1042,8 @@ def revisar_fotos(parte, lista):
         "Las marcadas como \"foto de archivo de\" son fotos reales de Wikimedia: apruébalas "
         "solo si muestran de verdad a esa persona, institución o lugar, y si ese nombre "
         "aparece en la noticia. "
+        "Descarta SIEMPRE lo que no sea real: juguetes, soldaditos de plástico, muñecos, maquetas, dibujos, "
+        "videojuegos, futbolines, fútbol americano cuando se habla de fútbol, imágenes hechas por computador y disfraces. "
         "Descarta los retratos o fotos donde una sola persona es la protagonista y se le reconoce la cara, "
         "aunque sean del tema: el televidente se pregunta quién es. "
         "Descarta las que no tengan relación, las que tengan textos o logos grandes, y las "
@@ -1152,8 +1217,23 @@ def material_de_parte(parte, segundos=30):
     # Para cada cosa que se nombra: fotos reales de archivo con su nombre, y banco de imágenes
     lista = []
     for e, (archivo, stock) in enumerate(zip(parte["archivo"], parte["busquedas"])):
-        encontradas = (buscar_fotos([archivo], vistos, 4, ("wiki", "wikivideo")) if archivo else []) + \
-            buscar_fotos([stock], vistos, 2, ("video", "foto", "pexels") if e % 2 else ("video", "foto", "pexels", "openverse"))
+        reales, palabras_busqueda = [], archivo.split()
+        nombre_propio = parte["palabras"][e] if e < len(parte["palabras"]) else ""
+        if nombre_propio[:1].isupper() and len(nombre_propio) > 4:
+            for c in foto_de_wikipedia(nombre_propio, " ".join(palabras_busqueda[-1:])):
+                if (c["tipo"], c["id"]) not in vistos:
+                    vistos.add((c["tipo"], c["id"]))
+                    reales.append({k: v for k, v in c.items() if k != "persona"} | {"mini": c["enlace"], "local": True})
+        # Si con todas las palabras no hay nada en el archivo, se intenta con menos
+        while palabras_busqueda and len(reales) < 3:
+            reales += buscar_fotos([" ".join(palabras_busqueda)], vistos, 4, ("wiki", "wikivideo"))
+            palabras_busqueda = palabras_busqueda[:-1]
+            if len(palabras_busqueda) < 2:
+                break
+        encontradas = reales + \
+            buscar_fotos([stock], vistos, 2, ("video", "foto", "pexels"))
+        if e < 5 and parte["pais"].lower() not in stock.lower():
+            encontradas += buscar_fotos([f"{parte['pais']} {stock}"], vistos, 2, ("video", "foto", "pexels"))
         lista += [{**c, "origen": e} for c in encontradas]
     aprobados = seguras + revisar_fotos(parte, dudosas + lista)
     if len(aprobados) < 3 and parte["escenas"]:
@@ -1497,7 +1577,7 @@ def material_de_toma(numero, aprobados, parte, k):
     for termino in parte["neutras"] + neutras_del_pais(parte["pais"]):
         for tipo in orden:
             for c in candidatos(tipo, termino):
-                if (c["tipo"], c["id"]) not in usados:
+                if (c["tipo"], c["id"]) not in usados and es_del_lugar(c, parte):
                     archivo = bajar(numero, c)
                     if archivo:
                         print(f"Toma {numero}: {tipo} del país de '{termino}'")
