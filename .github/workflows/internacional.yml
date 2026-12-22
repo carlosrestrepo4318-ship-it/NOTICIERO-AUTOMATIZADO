@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -27,7 +28,18 @@ jobs:
         id: clave
         env:
           CLAVE: ${{ secrets.GEMINI_API_KEY_INTERNACIONAL }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # Si el de hoy ya salió bien (por ejemplo, lanzado a mano), el automático no lo repite
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            HOY=$(TZ=America/Bogota date +%F)
+            HECHOS=$(gh api "repos/${{ github.repository }}/actions/workflows/internacional.yml/runs?status=success&event=workflow_dispatch&per_page=5" --jq '.workflow_runs[].created_at' | while read F; do TZ=America/Bogota date -d "$F" +%F; done | grep -c "$HOY" || true)
+            if [ "${HECHOS:-0}" -gt 0 ]; then
+              echo "::notice::El internacional de hoy ya salió. No se repite."
+              echo "lista=no" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           if [ -n "$CLAVE" ]; then
             echo "lista=si" >> "$GITHUB_OUTPUT"
           else
