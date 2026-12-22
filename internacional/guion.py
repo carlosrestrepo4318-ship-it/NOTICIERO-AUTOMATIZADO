@@ -486,84 +486,113 @@ Otros temas (salud, ciencia y tecnología):
 prompt = hacer_prompt(1200)
 
 modelo = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
-url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
 import time
-guion = None
-incompleto = ""
-modelos = [modelo, "gemini-flash-lite-latest", modelo, "gemini-pro-latest", "gemini-flash-lite-latest", modelo]
+NOTICIAS_MINIMAS = 12        # con menos no se hace el noticiero: es mejor esperar que sacar uno a medias
+ESPERA_GEMINI = 30 * 60      # cuánto se insiste si Gemini está saturado
 sin_cupo = set()
-cortos, completo = 0, ""      # guiones completos pero con menos de 14 noticias
-for intento, este_modelo in enumerate(modelos, 1):
-    if este_modelo in sin_cupo:
-        continue
-    # Si Gemini está ocupado (503) o tarda, se espera y se prueba otro modelo de Gemini
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{este_modelo}:generateContent"
-    print(f"Intento {intento} con {este_modelo}")
+
+
+def cuantas_noticias(texto):
+    # Párrafos de verdad, sin contar el saludo ni la despedida
+    parrafos = [p.strip() for p in texto.split("\n") if p.strip()][1:]
+    return len([p for p in parrafos if len(p) > 120 and "Hasta mañana" not in p])
+
+
+def modelos_gemini():
+    # Los de siempre y, si están saturados, los demás de texto que Google tenga hoy
+    lista = [modelo, "gemini-flash-lite-latest", "gemini-pro-latest"]
     try:
-        respuesta = requests.post(
-            url,
-            headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
-            json={"contents": [{"parts": [{"text": prompt}]}]},
-            timeout=180,
-        )
-        if respuesta.status_code == 200:
-            texto = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-            parrafos = len([p for p in texto.split("\n") if p.strip()])
-            if "Hasta mañana" in texto[-200:]:
-                # Saludo + 14 noticias + despedida = 16 párrafos
-                if parrafos >= 16 or cortos >= 2:
-                    guion = texto
-                    break
-                cortos += 1
-                print(f"Intento {intento}: llegaron {parrafos - 2} noticias y son 14, pruebo otra vez")
-                if len(texto) > len(completo):
-                    completo = texto
-                time.sleep(10)
-                continue
-            print(f"Intento {intento}: el guion llegó incompleto (sin despedida), pruebo otra vez")
-            if len(texto) > len(incompleto):
-                incompleto = texto
-        else:
-            print(f"Intento {intento}: Gemini respondió {respuesta.status_code}", respuesta.text[:200])
-            if respuesta.status_code == 429 and "PerDay" in respuesta.text:
-                sin_cupo.add(este_modelo)
-                continue
+        r = requests.get("https://generativelanguage.googleapis.com/v1beta/models", timeout=30,
+                         headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]}, params={"pageSize": 200})
+        otros = [m["name"].split("/")[-1] for m in r.json().get("models", []) if "generateContent" in m.get("supportedGenerationMethods", [])]
+        otros = [m for m in otros if re.match(r"gemini-\d[\d.]*-flash(?:-lite)?(?:-\d+)?$", m)]
+        lista += sorted(otros, key=lambda m: [float(x) for x in re.findall(r"\d+(?:\.\d+)?", m)[:1]], reverse=True)[:6]
     except Exception as error:
-        print(f"Intento {intento}: Gemini no respondió a tiempo:", error)
-    if intento < len(modelos):
-        print("Espero 45 segundos y pruebo de nuevo...")
-        time.sleep(45)
-if guion is None and completo:
-    guion = completo
-GROQ = os.environ.get("GROQ_API_KEY", "").strip()
-if guion is None and GROQ:
-    # Respaldo: si Gemini no pudo, escribe el guion Groq (gratis)
-    for modelo_groq in ["openai/gpt-oss-120b", "llama-3.3-70b-versatile"]:
-        print("Gemini no pudo; escribo el guion con Groq,", modelo_groq)
+        print("No pude ver la lista de modelos:", type(error).__name__)
+    return list(dict.fromkeys(lista))
+
+
+def escribir_con_gemini(limite):
+    # Devuelve (guion bueno o None, el más completo que llegó)
+    lista, mejor, cortos, vuelta, corte = modelos_gemini(), "", 0, 0, time.time() + limite
+    print("Modelos para el guion:", ", ".join(lista))
+    while time.time() < corte and any(m not in sin_cupo for m in lista):
+        vuelta += 1
+        for este_modelo in lista:
+            if este_modelo in sin_cupo or time.time() > corte:
+                continue
+            print(f"Vuelta {vuelta} con {este_modelo}", flush=True)
+            try:
+                r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{este_modelo}:generateContent",
+                                  headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]}, timeout=240,
+                                  json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"maxOutputTokens": 32768}})
+                if r.status_code != 200:
+                    print("   Gemini respondió", r.status_code, r.text[:160].replace("\n", " "))
+                    if r.status_code in (400, 403, 404) or (r.status_code == 429 and "PerDay" in r.text):
+                        sin_cupo.add(este_modelo)
+                    continue
+                respuesta = r.json()["candidates"][0]
+                texto = "".join(p.get("text", "") for p in respuesta["content"]["parts"] if not p.get("thought")).strip()
+                cuantas = cuantas_noticias(texto)
+                if "Hasta mañana" in texto[-200:] and (cuantas >= 14 or (cuantas >= NOTICIAS_MINIMAS and cortos >= 2)):
+                    return texto, texto
+                cortos += 1
+                print(f"   Llegaron {cuantas} noticias y son 14 ({respuesta.get('finishReason')}); pruebo otra vez")
+                if cuantas > cuantas_noticias(mejor):
+                    mejor = texto
+            except Exception as error:
+                print("   Gemini no respondió bien:", type(error).__name__)
+        if cuantas_noticias(mejor) >= NOTICIAS_MINIMAS and vuelta >= 3:
+            break
+        if time.time() < corte:
+            print("Espero 60 segundos y vuelvo a intentar...", flush=True)
+            time.sleep(60)
+    return None, mejor
+
+
+def escribir_con_groq():
+    # Respaldo gratis. Aguanta poco: se le manda menos material y se le pide que piense poco para que alcance a terminar
+    llave, mejor = os.environ.get("GROQ_API_KEY", "").strip(), ""
+    for modelo_groq, letras in (("openai/gpt-oss-120b", 120), ("openai/gpt-oss-20b", 120), ("openai/gpt-oss-120b", 60)) if llave else ():
+        print("Escribo el guion con Groq,", modelo_groq, flush=True)
         try:
-            r = requests.post("https://api.groq.com/openai/v1/chat/completions",
-                              headers={"Authorization": "Bearer " + GROQ},
-                              json={"model": modelo_groq, "temperature": 0.4,
-                                    "max_tokens": 3500,
-                                    "messages": [{"role": "user", "content": hacer_prompt(150)}]},
-                              timeout=180)
+            pedido = hacer_prompt(letras)
+            r = requests.post("https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": "Bearer " + llave}, timeout=180,
+                              json={"model": modelo_groq, "temperature": 0.4, "reasoning_effort": "low",
+                                    "max_tokens": max(2600, min(4500, 7700 - len(pedido) // 3)),
+                                    "messages": [{"role": "user", "content": pedido}]})
             if r.status_code == 200:
                 texto = (r.json()["choices"][0]["message"]["content"] or "").strip()
-                if "Hasta mañana" in texto[-200:]:
-                    guion = texto
-                    break
-                if len(texto) > len(incompleto):
-                    incompleto = texto
+                cuantas = cuantas_noticias(texto)
+                print(f"   Groq escribió {cuantas} noticias ({r.json()['choices'][0].get('finish_reason')})")
+                if "Hasta mañana" in texto[-200:] and cuantas >= NOTICIAS_MINIMAS:
+                    return texto, texto
+                if cuantas > cuantas_noticias(mejor):
+                    mejor = texto
             else:
-                print("Groq respondió", r.status_code, r.text[:200])
+                print("   Groq respondió", r.status_code, r.text[:200])
         except Exception as error:
-            print("Error con Groq:", error)
-if guion is None and incompleto:
-    # Último recurso: se usa el guion más largo y se le pone la despedida
-    print("Uso el guion más completo que llegó y le agrego la despedida")
-    guion = incompleto.rstrip() + "\n\n" + DESPEDIDA
+            print("   Error con Groq:", type(error).__name__)
+        time.sleep(65)      # el cupo de Groq es por minuto
+    return None, mejor
+
+
+guion, mejor = escribir_con_gemini(ESPERA_GEMINI)
 if guion is None:
-    raise SystemExit("Gemini no pudo escribir el guion: está saturado. Intentar más tarde.")
+    guion, otro = escribir_con_groq()
+    mejor = max(mejor, otro, key=cuantas_noticias)
+if guion is None and cuantas_noticias(mejor) < NOTICIAS_MINIMAS:
+    guion, otro = escribir_con_gemini(ESPERA_GEMINI // 2)
+    mejor = max(mejor, otro, key=cuantas_noticias)
+if guion is None and cuantas_noticias(mejor) >= NOTICIAS_MINIMAS:
+    # Llegó casi completo: se le quita el último renglón si quedó cortado y se le pone la despedida
+    print("Uso el guion más completo que llegó y le agrego la despedida")
+    lineas = [x for x in mejor.split("\n") if x.strip()]
+    if lineas[-1].strip()[-1] not in '.?!"»' or len(lineas[-1]) < 100:
+        lineas.pop()
+    guion = "\n\n".join(lineas) + "\n\n" + DESPEDIDA
+if guion is None:
+    raise SystemExit(f"No hay noticiero: Google y Groq están saturados y solo llegaron {cuantas_noticias(mejor)} noticias. Lanzarlo más tarde.")
 
 
 # ---------- Revisión: otra lectura compara el guion con el material antes de grabar la voz ----------
