@@ -391,15 +391,14 @@ se jugó en junio y julio: nada de ella se cuenta como si fuera de hoy.
 En deportes, no confundas el estadio o la ciudad con el rival: di el nombre del equipo contrario solo si está en el material.
 Cada uno de los 3 titulares del saludo TIENE que contarse después en su propio párrafo. Si no la vas a contar, no la anuncies.
 
-VALOR PARA EL QUE ESCUCHA: este noticiero no solo lee noticias, las explica. En 4 o 5 de las 14, las que más se presten, cierra el
-párrafo con UNA sola de estas dos cosas, la que mejor le quede a esa noticia (nunca las dos en la misma):
-- "¿Y esto qué significa para usted?" y enseguida una frase corta y concreta que lo responda, sacada del material: qué le cambia,
-  qué le cuesta o qué debe tener en cuenta. Va bien en economía, salud, tecnología y decisiones de gobierno. Si el material no da
-  para responderla, no la uses.
-- "¿Y usted qué piensa? Coméntenos." Va bien en temas que dan para conversar: deportes, ciencia, costumbres, tecnología.
-Repártelas: no en dos noticias seguidas, y cambia un poco las palabras para que no suene repetido ("¿Usted qué opina? Coméntenos.",
-"¿Y esto cómo le afecta a usted?"). Jamás en noticias de muertos, heridos, guerra o tragedias, y sin tomar partido en política.
-Esas frases pueden pasar un poco el límite de palabras de la noticia.
+VALOR PARA EL QUE ESCUCHA: este noticiero no solo lee noticias, las explica. SOLO la NOTICIA CENTRAL (ninguna otra) cierra su párrafo con
+UNA de estas dos cosas, la que mejor le quede, nunca las dos:
+- "¿Y esto qué significa para usted?", enseguida una o dos frases cortas y concretas que lo respondan, sacadas del material (qué le
+  cambia, qué le cuesta, qué debe tener en cuenta), y al final "Coméntenos."
+- "¿Y usted qué piensa? Coméntenos.", si el material no da para explicar en qué le afecta.
+De un día a otro cambia un poco las palabras ("¿Y esto cómo le afecta a usted?", "¿Usted qué opina? Coméntenos."). Si la noticia central
+es de muertos, guerra o tragedia, explica con respeto qué significa y NO pidas comentarios. No tomes partido en política.
+Con este cierre, la noticia central puede llegar a 115 palabras. En las demás noticias no hagas preguntas ni pidas comentarios.
 
 CÓMO SE CUENTA CADA NOTICIA:
 - El gancho va dentro de la misma noticia: arranca con su dato más fuerte, no con "según el medio
@@ -427,7 +426,7 @@ Primero escoge 7 noticias del mundo, de países y regiones distintos (máximo 2 
   quede. Importante es lo que afecta a más gente o cambia más las cosas, no lo más escandaloso.
 - LA SEGUNDA MÁS IMPORTANTE va de PRIMERA.
 - Las otras cinco van de segunda a sexta, juntando las de la misma región.
-La noticia central puede tener hasta 85 palabras. No digas que es la más importante ni que es la central.
+La noticia central puede tener hasta 85 palabras, sin contar su cierre. No digas que es la más importante ni que es la central.
 8: una de economía mundial, de las que le tocan el bolsillo a la gente (petróleo, precios, empleo, comercio, tasas, monedas,
 grandes empresas). Que no repita ninguna de las 7. Las cifras, solo las del material, y siempre diciendo la moneda.
 9 a 11: tres de deportes internacionales: al menos dos de fútbol; la otra puede ser de otro deporte (tenis, ciclismo,
@@ -577,6 +576,7 @@ Revisa cada noticia del guion contra el material y corrige SOLO los errores de h
 - Cifras, fechas, quién lo hizo y quién lo dijo.
 - Hechos viejos contados como si fueran de hoy. Si una noticia es vieja, cámbiala por otra del material del mismo tema.
 - Que los 3 titulares del saludo se cuenten después en el guion.
+- Que la pregunta al oyente ("¿Y esto qué significa para usted?" o parecida) y "Coméntenos" estén solo en una noticia, la central.
 Si algo no se puede comprobar en el material, quítalo de la frase. No agregues datos nuevos. No cambies el estilo, ni el orden, ni lo que
 está bien. Deja el mismo número de párrafos, el mismo saludo y la misma despedida, palabra por palabra.
 Devuelve solo un JSON: {{"guion": "el guion completo, con los párrafos separados por dos saltos de línea",

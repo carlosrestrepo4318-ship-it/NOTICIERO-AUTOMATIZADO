@@ -266,7 +266,8 @@ despedida, "NOTICIERO".
 "salud", "ciencia", "tecnologia", "palabra" (la palabra del día), "despedida".
 "pais": el país donde ocurre la noticia, en inglés ("Colombia" para el saludo, la despedida y toda noticia nacional).
 "miniatura": solo para el saludo: {"ver": frase corta en inglés de la foto más fuerte para la noticia principal, con
-personas o vehículos en acción y el país, como "colombian army soldiers with rifles in the jungle"; nunca fuego, humo ni
+personas o vehículos en acción y el país, como "colombian army soldiers with rifles in the jungle"; si la noticia es de una
+persona conocida, que se le vea la cara y va su nombre en "archivo"; nunca fuego, humo ni
 paisajes solos, "archivo": búsqueda en español para Wikimedia Commons con nombre propio, como "Ejército Nacional de Colombia
 soldados", "stock": 2 palabras en inglés, "lugar": dónde pasó en máximo 3 palabras, como "SEGOVIA, ANTIOQUIA"}.
 "gancho": solo para el saludo: piensa como director de noticias: frase de 3 a 6 palabras que diga QUÉ pasó y A QUIÉN (el lugar va aparte), para la miniatura, que
@@ -2315,7 +2316,7 @@ def tarjeta_suscribete(nombre):
 def dibujos_aviso():
     # Los dos avisos pequeños: la manito, y "Suscríbete" con la campanita que aparece después
     k = 3
-    for nombre, w in (("aviso_mano.png", 96), ("aviso_suscribete.png", 238), ("aviso_campana.png", 96)):
+    for nombre, w in (("aviso_mano.png", 96), ("aviso_like.png", 206), ("aviso_suscribete.png", 238), ("aviso_campana.png", 96)):
         img = Image.new("RGBA", (w * k, 96 * k), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
         d.rounded_rectangle([2 * k, 14 * k if w > 96 else 2 * k, (w - 2) * k, 82 * k if w > 96 else 94 * k], 46 * k, fill=(*AZUL_NOCHE, 190))
@@ -2324,7 +2325,7 @@ def dibujos_aviso():
         elif nombre == "aviso_campana.png":
             dibujar_campana(d, 48, 48, 50, 0, DORADO, k)
         else:
-            d.text((w / 2 * k, 48 * k), "Suscríbete", font=ImageFont.truetype(ruta_fuente("titular"), 31 * k), fill=BLANCO, anchor="mm")
+            d.text((w / 2 * k, 48 * k), "Dale like" if nombre == "aviso_like.png" else "Suscríbete", font=ImageFont.truetype(ruta_fuente("titular"), 31 * k), fill=BLANCO, anchor="mm")
         img.resize((w, 96), Image.LANCZOS).save(nombre)
 
 
@@ -2346,14 +2347,14 @@ def momentos_de_aviso(partes, largos):
 
 def poner_aviso(toma, cuadros, desde, cual, cuando):
     # Aparece y se va despacio, sin moverse ni sonar. "desde": segundo de la noticia en que empieza la toma
-    piezas = [("aviso_mano.png", 1770, cuando, 4.0)] if cual == "mano" else \
+    piezas = [("aviso_like.png", 1542, cuando, 4.0), ("aviso_mano.png", 1770, cuando, 4.0)] if cual == "mano" else \
         [("aviso_suscribete.png", 1510, cuando, 5.5), ("aviso_campana.png", 1770, cuando + 1.4, 4.1)]
     fin = desde + cuadros / FPS
     if not any(t < fin and t + d > desde for _, _, t, d in piezas):
         return
     salida = toma.replace(".mp4", "_aviso.mp4")
     try:
-        if not os.path.exists("aviso_mano.png"):
+        if not all(os.path.exists(x[0]) for x in piezas):
             dibujos_aviso()
         entradas, filtro, base = [], f"[0:v]setpts=PTS+{desde:.4f}/TB[b0];", "b0"
         for n, (archivo, x, t, d) in enumerate(piezas, 1):
@@ -2896,29 +2897,35 @@ def crear_cinta_clip(partes):
 
 
 def aviso_de_clip(indice, parte, largo):
-    # Al final del clip, en el lugar de la fecha: "¿Qué piensa usted? Coméntenos", luego la manito y enseguida "Suscríbete" con la
+    # Al final del clip, en el lugar de la fecha: la invitación a comentar (solo en la central), luego la manito y enseguida "Suscríbete" con la
     # campanita. En noticias tristes no sale. Devuelve cada dibujo con el segundo en que aparece y en el que se va
     if largo < 18 or re.search(TRISTE, sin_tildes(parte["titulo"] + " " + parte["texto"])):
         return []
     k, alto, piezas = 3, 104, []
     fondo = Image.open(f"marco_{indice:02d}.png").getpixel((8, 1640))[:3]
     f = ImageFont.truetype(ruta_fuente("titular"), 44 * k)
-    for n, (cuando, hasta) in enumerate(((largo - 9.6, 0), (largo - 9.3, largo - 5.3), (largo - 5.1, 0), (largo - 3.9, 0))):
-        img = Image.new("RGBA", (1080 * k, alto * k), (*fondo, 255 if n == 0 else 0))
+    central = bool(parte.get("central"))
+    # "Coméntenos" va solo en la noticia más importante; la manito y "Suscríbete", en todas
+    momentos = [("fondo", largo - (9.6 if central else 5.4), 0)] + ([("comente", largo - 9.3, largo - 5.3)] if central else [])
+    for n, (cual, cuando, hasta) in enumerate(momentos + [("mano", largo - 5.1, 0), ("suscribete", largo - 3.9, 0)]):
+        img = Image.new("RGBA", (1080 * k, alto * k), (*fondo, 255 if cual == "fondo" else 0))
         d = ImageDraw.Draw(img)
-        if n == 1:
+        w1, w2 = d.textlength("Dale like", font=f) / k, d.textlength("Suscríbete", font=f) / k
+        x = 540 - (74 + 18 + w1 + 74 + w2 + 22 + 60) / 2
+        if cual == "comente":
             # Si en la noticia ella ya hizo una pregunta, en pantalla va solo "Coméntenos"
             pregunto = re.search(r"significa para usted|le afecta a usted|usted que (piensa|opina)", sin_tildes(parte["texto"]))
             frase = "Coméntenos" if pregunto else "¿Qué piensa usted? Coméntenos"
-            ancho = d.textlength(frase, font=f) / k
-            x = 540 - (ancho + 92) / 2
-            dibujar_globito(d, x + 34, alto / 2, 66, DORADO, k)
-            d.text(((x + 92) * k, alto / 2 * k), frase, font=f, fill=BLANCO, anchor="lm")
-        elif n == 2:
-            dibujar_mano(d, 310, alto / 2, 74, DORADO, k)
-        elif n == 3:
-            d.text((540 * k, alto / 2 * k), "Suscríbete", font=f, fill=BLANCO, anchor="mm")
-            dibujar_campana(d, 770, alto / 2, 76, 0, DORADO, k)
+            xc = 540 - (d.textlength(frase, font=f) / k + 92) / 2
+            dibujar_globito(d, xc + 34, alto / 2, 66, DORADO, k)
+            d.text(((xc + 92) * k, alto / 2 * k), frase, font=f, fill=BLANCO, anchor="lm")
+        elif cual == "mano":
+            dibujar_mano(d, x + 37, alto / 2, 72, DORADO, k)
+            d.text(((x + 92) * k, alto / 2 * k), "Dale like", font=f, fill=BLANCO, anchor="lm")
+        elif cual == "suscribete":
+            x += 92 + w1 + 74
+            d.text((x * k, alto / 2 * k), "Suscríbete", font=f, fill=BLANCO, anchor="lm")
+            dibujar_campana(d, x + w2 + 52, alto / 2, 72, 0, DORADO, k)
         nombre = f"avisoclip_{indice:02d}_{n}.png"
         img.resize((1080, alto), Image.LANCZOS).save(nombre)
         piezas.append((nombre, cuando, hasta))
