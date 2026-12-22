@@ -54,9 +54,6 @@ cambiar("Búho Noticias Nacional", "Búho Noticias Internacional")
 cambiar("#Noticias #Colombia #BuhoNoticias", "#Noticias #Mundo #BuhoNoticias")
 cambiar("Valores de la cinta: TRM de la Superintendencia Financiera de Colombia (datos.gov.co); ", "Valores de la cinta: ")
 cambiar("otras monedas, calculadas con tasas del", "tasas de cambio del")
-# La entrada y el cierre con el búho van como dos tomas más: así no hay que volver a armar el video
-cambiar('    with open("lista.txt", "w") as lista:\n', '    tomas, audios = entrada_y_cierre(tomas, audios)\n    with open("lista.txt", "w") as lista:\n')
-
 exec(compile(fuente_video, "video_nacional", "exec"))
 with open("grafica.py", encoding="utf-8") as _f:
     exec(compile(_f.read(), "grafica", "exec"))
@@ -121,34 +118,6 @@ def valores_del_dia():
     except Exception as error:
         print("Cinta: no pude leer las monedas:", type(error).__name__, str(error)[:100])
         return []
-
-
-def entrada_y_cierre(tomas, audios):
-    # (archivo, desde, cuánto dura)
-    listas = {}
-    for nombre, desde, largo in (("intro", 1.0, 2.0), ("cierre", 0.0, 3.0)):
-        try:
-            largo = min(largo, duracion(f"{nombre}.mp4") - desde - 0.05)
-            cuadros = int(largo * FPS)
-            largo = cuadros / FPS
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{desde}", "-i", f"{nombre}.mp4", "-vf",
-                            f"fps={FPS},scale={ANCHO}:{ALTO},setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=1,"
-                            f"fade=t=in:st=0:d=0.3,fade=t=out:st={largo - 0.4:.3f}:d=0.4", "-an", "-frames:v", str(cuadros),
-                            "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", f"toma_{nombre}.mp4"],
-                           check=True, timeout=240)
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{desde}", "-i", f"{nombre}.mp4", "-vn", "-af",
-                            f"apad,atrim=0:{largo:.4f},afade=t=out:st={largo - 0.4:.3f}:d=0.4", "-ar", "44100", "-ac", "2",
-                            "-c:a", "pcm_s16le", f"audio_{nombre}.wav"], check=True, timeout=240)
-            if video_sirve(f"toma_{nombre}.mp4"):
-                listas[nombre] = (f"toma_{nombre}.mp4", f"audio_{nombre}.wav")
-        except Exception as error:
-            print("Sigo sin", nombre, type(error).__name__, str(error)[:150])
-    if "intro" in listas:
-        tomas, audios = [listas["intro"][0]] + tomas, [listas["intro"][1]] + audios
-    if "cierre" in listas:
-        tomas, audios = tomas + [listas["cierre"][0]], audios + [listas["cierre"][1]]
-    print("Búho puesto en:", ", ".join(listas) or "ninguna parte")
-    return tomas, audios
 
 
 if __name__ == "__main__":

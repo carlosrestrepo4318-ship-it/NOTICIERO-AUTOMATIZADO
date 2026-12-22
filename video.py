@@ -3363,63 +3363,37 @@ def guardar_descripcion(partes, fecha):
     print("Descripción guardada:", len(creditos), "créditos de fotos y", len(fuentes), "fuentes")
 
 
-INTRO_DESDE, INTRO_HASTA = 0.2, 2.0   # segundos del búho del comienzo: alcanza a verse el brillo de los ojos
+# El búho del comienzo (2 segundos, cuando los ojos enfocan) y el del final van como dos tomas más del noticiero:
+# así no hay que volver a armar el video y no se puede congelar. Para apagarlos: False
+PONER_BUHOS = True
 
 
-# Los búhos del comienzo y del final están apagados por ahora. Para volver a ponerlos: True
-PONER_BUHOS = False
-
-
-def poner_intro(ruta_intro, comando="ffmpeg", ruta_cierre=None):
-    # Pega el búho del comienzo y el del final. Cada pedazo se hace aparte, con duración fija, y al
-    # final solo se juntan sin volver a procesar el noticiero: así no se puede quedar congelado
-    cierre = ruta_cierre if ruta_cierre and os.path.exists(ruta_cierre) else None
-    intro = ruta_intro if ruta_intro and os.path.exists(ruta_intro) else None
-    if not intro and not cierre:
-        print("No encontré la entrada ni el cierre - el noticiero sale sin ellos")
-        return
-    print("Poniendo la entrada y el cierre del búho...")
-    calidad = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", str(FPS),
-               "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2", "-f", "mpegts"]
-    normal = f"scale={ANCHO}:{ALTO},fps={FPS},setsar=1"
-
-    def correr(argumentos, limite=180):
-        subprocess.run([comando, "-y", "-nostdin", "-loglevel", "error"] + argumentos, check=True, timeout=limite)
-    try:
-        piezas = []
-        if intro:
-            dura = min(INTRO_HASTA, duracion(intro)) - INTRO_DESDE
-            correr(["-ss", str(INTRO_DESDE), "-t", f"{dura:.2f}", "-i", intro,
-                    "-vf", f"{normal},fade=t=in:st=0:d=0.15,fade=t=out:st={dura - 0.25:.2f}:d=0.25",
-                    "-af", f"afade=t=out:st={dura - 0.5:.2f}:d=0.5", "-t", f"{dura:.2f}"] + calidad + ["pieza_intro.ts"])
-            piezas.append("pieza_intro.ts")
-        correr(["-i", "noticiero.mp4", "-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "mpegts", "pieza_medio.ts"])
-        piezas.append("pieza_medio.ts")
-        if cierre:
-            # La última imagen se queda un segundo y se va aclarando hasta el blanco del búho
-            correr(["-sseof", "-1", "-i", "noticiero.mp4", "-update", "1", "-q:v", "2", "pieza_final.jpg"])
-            correr(["-loop", "1", "-framerate", str(FPS), "-t", "1", "-i", "pieza_final.jpg",
-                    "-f", "lavfi", "-t", "1", "-i", "anullsrc=r=44100:cl=stereo",
-                    "-vf", f"{normal},fade=t=out:st=0.1:d=0.8:color=white", "-t", "1"] + calidad + ["pieza_paso.ts"])
-            correr(["-i", cierre, "-vf", f"{normal},fade=t=in:st=0:d=0.6:color=white", "-af", "afade=t=in:st=0:d=0.4",
-                    "-t", f"{duracion(cierre):.2f}"] + calidad + ["pieza_cierre.ts"])
-            piezas += ["pieza_paso.ts", "pieza_cierre.ts"]
-        with open("piezas.txt", "w") as lista:
-            lista.write("".join(f"file '{p}'\n" for p in piezas))
-        # Dos formas de juntar: si una falla en esta versión de ffmpeg, se usa la otra
-        esperado = sum(duracion(p) for p in piezas)
-        for entrada in (["-i", "concat:" + "|".join(piezas)], ["-f", "concat", "-safe", "0", "-i", "piezas.txt"]):
-            try:
-                correr(entrada + ["-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", "noticiero_listo.mp4"])
-                if abs(duracion("noticiero_listo.mp4") - esperado) < 2:
-                    break
-            except Exception as error:
-                print("Pruebo otra forma de juntar los pedazos:", type(error).__name__)
-        else:
-            raise ValueError("no se pudieron juntar los pedazos")
-        os.replace("noticiero_listo.mp4", "noticiero.mp4")
-    except Exception as error:
-        print("No pude poner la entrada y el cierre; dejo el noticiero sin ellos:", type(error).__name__, str(error)[:200])
+def entrada_y_cierre(tomas, audios):
+    # (archivo, desde, cuánto dura)
+    listas = {}
+    for nombre, desde, largo in (("intro", 1.0, 2.0), ("cierre", 0.0, 3.0)):
+        try:
+            largo = min(largo, duracion(f"{nombre}.mp4") - desde - 0.05)
+            cuadros = int(largo * FPS)
+            largo = cuadros / FPS
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{desde}", "-i", f"{nombre}.mp4", "-vf",
+                            f"fps={FPS},scale={ANCHO}:{ALTO},setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=1,"
+                            f"fade=t=in:st=0:d=0.3,fade=t=out:st={largo - 0.4:.3f}:d=0.4", "-an", "-frames:v", str(cuadros),
+                            "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", f"toma_{nombre}.mp4"],
+                           check=True, timeout=240)
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{desde}", "-i", f"{nombre}.mp4", "-vn", "-af",
+                            f"apad,atrim=0:{largo:.4f},afade=t=out:st={largo - 0.4:.3f}:d=0.4", "-ar", "44100", "-ac", "2",
+                            "-c:a", "pcm_s16le", f"audio_{nombre}.wav"], check=True, timeout=240)
+            if video_sirve(f"toma_{nombre}.mp4"):
+                listas[nombre] = (f"toma_{nombre}.mp4", f"audio_{nombre}.wav")
+        except Exception as error:
+            print("Sigo sin", nombre, type(error).__name__, str(error)[:150])
+    if "intro" in listas:
+        tomas, audios = [listas["intro"][0]] + tomas, [listas["intro"][1]] + audios
+    if "cierre" in listas:
+        tomas, audios = tomas + [listas["cierre"][0]], audios + [listas["cierre"][1]]
+    print("Búho puesto en:", ", ".join(listas) or "ninguna parte")
+    return tomas, audios
 
 
 def principal():
@@ -3593,6 +3567,8 @@ def principal():
                 poner_cinta(tomas[-1], desde, toma["cuadros"], largo_cinta)
             if indice in avisos:
                 poner_aviso(tomas[-1], toma["cuadros"], desde, *avisos[indice])
+    if PONER_BUHOS:
+        tomas, audios = entrada_y_cierre(tomas, audios)
     with open("lista.txt", "w") as lista:
         for toma in tomas:
             lista.write(f"file '{toma}'\n")
@@ -3604,8 +3580,6 @@ def principal():
                     "-f", "concat", "-safe", "0", "-i", "lista_audio.txt",
                     "-map", "0:v", "-map", "1:a", "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "160k", "-shortest", "noticiero.mp4"], check=True)
-    if PONER_BUHOS:
-        poner_intro("intro.mp4", ruta_cierre="cierre.mp4")
     hacer_clips(partes, registros, voces, cortes, segundo, fecha)
     hacer_miniatura(partes, registros, fecha)
     guardar_lista(partes, fecha)
