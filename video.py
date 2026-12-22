@@ -23,6 +23,17 @@ ANCHO, ALTO, FPS = 1920, 1080, 30
 SEGUNDOS_POR_TOMA = 3.6
 SEGUNDOS_TRANSICION = 1.8
 FUENTE = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+_correr_original = subprocess.run
+
+
+def _correr_con_limite(*argumentos, **opciones):
+    # Ningún paso puede quedarse congelado para siempre: máximo 15 minutos cada uno
+    opciones.setdefault("timeout", 900)
+    opciones.setdefault("stdin", subprocess.DEVNULL)
+    return _correr_original(*argumentos, **opciones)
+
+
+subprocess.run = _correr_con_limite
 URL_GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
 MODELOS_GEMINI = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest"]
 
@@ -2398,49 +2409,60 @@ def guardar_descripcion(partes, fecha):
 INTRO_DESDE, INTRO_HASTA = 0.2, 2.0   # segundos del búho del comienzo: alcanza a verse el brillo de los ojos
 
 
+# Los búhos del comienzo y del final están apagados por ahora. Para volver a ponerlos: True
+PONER_BUHOS = False
+
+
 def poner_intro(ruta_intro, comando="ffmpeg", ruta_cierre=None):
-    # Pone la entrada del búho al comienzo y el cierre (búho guiñando) al final, si existen
-    piezas = [r for r in (ruta_intro,) if r and os.path.exists(r)]
+    # Pega el búho del comienzo y el del final. Cada pedazo se hace aparte, con duración fija, y al
+    # final solo se juntan sin volver a procesar el noticiero: así no se puede quedar congelado
     cierre = ruta_cierre if ruta_cierre and os.path.exists(ruta_cierre) else None
-    if not piezas and not cierre:
+    intro = ruta_intro if ruta_intro and os.path.exists(ruta_intro) else None
+    if not intro and not cierre:
         print("No encontré la entrada ni el cierre - el noticiero sale sin ellos")
         return
     print("Poniendo la entrada y el cierre del búho...")
-    os.replace("noticiero.mp4", "noticiero_sin_intro.mp4")
-    archivos = piezas + ["noticiero_sin_intro.mp4"] + ([cierre] if cierre else [])
-    entradas, filtro, uniones = [], "", ""
-    for k, a in enumerate(archivos):
-        entradas += ["-i", a]
-        largo = duracion(a)
-        imagen = "scale=1920:1080,fps=30,setsar=1,format=yuv420p"
-        sonido = "aresample=44100,aformat=channel_layouts=stereo"
-        if a == ruta_intro:
-            hasta = min(INTRO_HASTA, largo)
-            dura = hasta - INTRO_DESDE
-            imagen = (f"trim={INTRO_DESDE}:{hasta},setpts=PTS-STARTPTS,{imagen},"
-                      f"fade=t=in:st=0:d=0.15,fade=t=out:st={dura - 0.25:.2f}:d=0.25")
-            sonido = (f"atrim={INTRO_DESDE}:{hasta},asetpts=PTS-STARTPTS,{sonido},"
-                      f"afade=t=out:st={dura - 0.5:.2f}:d=0.5")
-        elif a == cierre:
-            # El búho del final tiene fondo blanco: aparece desde el blanco, sin salto
-            imagen += ",fade=t=in:st=0:d=0.6:color=white"
-            sonido += ",afade=t=in:st=0:d=0.4"
+    calidad = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-r", str(FPS),
+               "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2", "-f", "mpegts"]
+    normal = f"scale={ANCHO}:{ALTO},fps={FPS},setsar=1"
+
+    def correr(argumentos, limite=180):
+        subprocess.run([comando, "-y", "-nostdin", "-loglevel", "error"] + argumentos, check=True, timeout=limite)
+    try:
+        piezas = []
+        if intro:
+            dura = min(INTRO_HASTA, duracion(intro)) - INTRO_DESDE
+            correr(["-ss", str(INTRO_DESDE), "-t", f"{dura:.2f}", "-i", intro,
+                    "-vf", f"{normal},fade=t=in:st=0:d=0.15,fade=t=out:st={dura - 0.25:.2f}:d=0.25",
+                    "-af", f"afade=t=out:st={dura - 0.5:.2f}:d=0.5", "-t", f"{dura:.2f}"] + calidad + ["pieza_intro.ts"])
+            piezas.append("pieza_intro.ts")
+        correr(["-i", "noticiero.mp4", "-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "mpegts", "pieza_medio.ts"])
+        piezas.append("pieza_medio.ts")
+        if cierre:
+            # La última imagen se queda un segundo y se va aclarando hasta el blanco del búho
+            correr(["-sseof", "-1", "-i", "noticiero.mp4", "-update", "1", "-q:v", "2", "pieza_final.jpg"])
+            correr(["-loop", "1", "-framerate", str(FPS), "-t", "1", "-i", "pieza_final.jpg",
+                    "-f", "lavfi", "-t", "1", "-i", "anullsrc=r=44100:cl=stereo",
+                    "-vf", f"{normal},fade=t=out:st=0.1:d=0.8:color=white", "-t", "1"] + calidad + ["pieza_paso.ts"])
+            correr(["-i", cierre, "-vf", f"{normal},fade=t=in:st=0:d=0.6:color=white", "-af", "afade=t=in:st=0:d=0.4",
+                    "-t", f"{duracion(cierre):.2f}"] + calidad + ["pieza_cierre.ts"])
+            piezas += ["pieza_paso.ts", "pieza_cierre.ts"]
+        with open("piezas.txt", "w") as lista:
+            lista.write("".join(f"file '{p}'\n" for p in piezas))
+        # Dos formas de juntar: si una falla en esta versión de ffmpeg, se usa la otra
+        esperado = sum(duracion(p) for p in piezas)
+        for entrada in (["-i", "concat:" + "|".join(piezas)], ["-f", "concat", "-safe", "0", "-i", "piezas.txt"]):
+            try:
+                correr(entrada + ["-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", "noticiero_listo.mp4"])
+                if abs(duracion("noticiero_listo.mp4") - esperado) < 2:
+                    break
+            except Exception as error:
+                print("Pruebo otra forma de juntar los pedazos:", type(error).__name__)
         else:
-            imagen += ",fade=t=in:st=0:d=0.3"
-            if cierre:
-                # Un segundo más de la última imagen, que se va aclarando hasta el blanco
-                imagen += f",tpad=stop_mode=clone:stop_duration=1,fade=t=out:st={largo + 0.1:.2f}:d=0.9:color=white"
-                sonido += ",apad=pad_dur=1"
-        filtro += f"[{k}:v]{imagen}[v{k}];[{k}:a]{sonido}[a{k}];"
-        uniones += f"[v{k}][a{k}]"
-    filtro += f"{uniones}concat=n={len(archivos)}:v=1:a=1[v][a]"
-    r = subprocess.run([comando, "-y", "-loglevel", "error"] + entradas +
-                       ["-filter_complex", filtro, "-map", "[v]", "-map", "[a]",
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                        "-c:a", "aac", "-b:a", "160k", "noticiero.mp4"])
-    if r.returncode != 0:
-        print("No pude poner la entrada y el cierre; dejo el noticiero sin ellos")
-        os.replace("noticiero_sin_intro.mp4", "noticiero.mp4")
+            raise ValueError("no se pudieron juntar los pedazos")
+        os.replace("noticiero_listo.mp4", "noticiero.mp4")
+    except Exception as error:
+        print("No pude poner la entrada y el cierre; dejo el noticiero sin ellos:", type(error).__name__, str(error)[:200])
 
 
 def principal():
@@ -2575,7 +2597,8 @@ def principal():
                     "-f", "concat", "-safe", "0", "-i", "lista_audio.txt",
                     "-map", "0:v", "-map", "1:a", "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "160k", "-shortest", "noticiero.mp4"], check=True)
-    poner_intro("intro.mp4", ruta_cierre="cierre.mp4")
+    if PONER_BUHOS:
+        poner_intro("intro.mp4", ruta_cierre="cierre.mp4")
     hacer_clips(partes, registros, voces, cortes, segundo, fecha)
     hacer_miniatura(partes, registros, fecha)
     guardar_lista(partes, fecha)
