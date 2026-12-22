@@ -312,7 +312,9 @@ def noticias_con_contexto():
         # 3. El resto por hora: primero las de 3 horas, luego las de 6 y luego las de 12
         tomar(ideales + buenas, cantidad, 3)
         tomar(ideales + buenas, min(cantidad, MINIMO.get(nombre, 1)), 99)
-        tomar(sorted(viejas, key=lambda x: -cuantos(x)), min(cantidad, MINIMO.get(nombre, 1)), 99)
+        # De más de 12 horas no se rellena; solo en ciencia, o si una sección quedó completamente vacía
+        if nombre == "CIENCIA" or not elegidas:
+            tomar(sorted(viejas, key=lambda x: -cuantos(x)), min(cantidad, MINIMO.get(nombre, 1)) if nombre == "CIENCIA" else 1, 99)
         print(f"{nombre}: {frescas} de menos de 3 h, {len(ideales) - frescas} de 3 a 6 h, {len(buenas)} de 6 a 12 h, "
               f"{len(viejas)} más viejas; uso {len(elegidas)} ({varias} que cuentan varios medios, {fuertes} de más de 12 h muy fuertes)")
         for x in elegidas:
