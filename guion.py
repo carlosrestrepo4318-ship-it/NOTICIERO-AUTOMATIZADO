@@ -101,7 +101,13 @@ FUENTES = [
                              ("DW", "https://rss.dw.com/xml/rss-sp-all"),
                              ("Noticias ONU", "https://news.un.org/feed/subscribe/es/news/all/rss.xml"),
                              ("Euronews", "https://es.euronews.com/rss"),
-                             ("CNN en Español", "https://cnnespanol.cnn.com/feed/"),
+                             ("France 24", "https://www.france24.com/es/rss"), ("RFI", "https://www.rfi.fr/es/rss"),
+                             ("Europa Press", "https://www.europapress.es/rss/rss.aspx?ch=00069"),
+                             ("ABC", "https://www.abc.es/rss/2.0/internacional/"),
+                             ("La Nación (Argentina)", arc("lanacion.com.ar", "el-mundo")),
+                             ("El Comercio (Perú)", "https://elcomercio.pe/arcio/rss/category/mundo/"),
+                             ("La Tercera (Chile)", arc("latercera.com", "mundo")),
+                             ("El Universal (México)", arc("eluniversal.com.mx", "mundo")),
                              ("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/"
                                          "internacional/portada"),
                              ("El Tiempo", ELTIEMPO + "mundo.xml")]),
@@ -301,7 +307,9 @@ dos de fútbol, una puede ser de otro deporte colombiano importante.
 12: una de medicina o salud.
 13: una de ciencia (descubrimientos, espacio, naturaleza, investigación).
 14: una de tecnología.
-Nada de farándula, espectáculos ni entretenimiento.
+Nada de farándula, espectáculos, entretenimiento, horóscopos, ofertas ni consejos.
+En las internacionales di siempre en qué país pasó. Si dos medios dan versiones o cifras distintas del mismo hecho, usa la que
+den las fuentes oficiales y di quién la dio.
 Una noticia que sale en varios medios suele ser más importante.
 Cada noticia va en su propio párrafo, de 3 a 4 frases cortas: entre 55 y 65 palabras, y nunca más
 de 75. Corta pero explicada: qué pasó y dónde, por qué pasó o qué venía de antes, y a quién afecta
