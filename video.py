@@ -503,7 +503,7 @@ def dividir_guion(guion):
         if m:
             # "Como escribió Fulano, en Tal libro: la cita."
             cita = re.match(r"Como (?:escribió|dice) (.+?), en (.+?): (.+)", m[2].strip(), flags=re.S)
-            autor = f"{cita[1]}, {cita[2]}" if cita else ""
+            autor = cita[1] + ", " + re.sub(r"^(?:el|su|sus) ", "", cita[2]) if cita else ""
             autor = autor[:1].upper() + autor[1:]
             p.update(titulo="La palabra del día: " + m[1].strip(), seccion="palabra", palabra=m[1].strip(),
                      frase=(cita[3] if cita else m[2]).strip(), autor=autor,
@@ -1975,7 +1975,7 @@ def rotulo(titulo, fecha, nombre, marca="NOTICIERO", logo=True):
     img.resize((ANCHO, ALTO), Image.LANCZOS).save(nombre)
 
 
-def cortinilla(titulo, fecha, nombre, seccion="general", marca=""):
+def cortinilla(titulo, fecha, nombre, seccion="general"):
     W, H = S(ANCHO), S(ALTO)
     con_video = fondo_de(seccion) is not None
     if con_video:
@@ -1999,7 +1999,7 @@ def cortinilla(titulo, fecha, nombre, seccion="general", marca=""):
     x = S(150)
     # Etiqueta
     fb = letra("marca", 28)
-    marca = marca or ETIQUETAS.get(seccion, "NOTICIERO")
+    marca = ETIQUETAS.get(seccion, "NOTICIERO")
     wb = ancho_espaciado(d, marca, fb, 4)
     etiqueta = degradado_h(int(wb + S(70)), S(58), ROJO, ROJO_OSCURO)
     mascara = Image.new("L", etiqueta.size, 0)
@@ -2172,75 +2172,8 @@ def icono_balon(t, centro=None, radio=None, halo_color=(70, 130, 255, 60)):
     return capa
 
 
-def icono_sol(t):
-    # Un sol que gira despacio, para la palabra del día
-    k, r = 3, 300
-    sol = Image.new("RGBA", (2 * r * k, 2 * r * k), (0, 0, 0, 0))
-    d = ImageDraw.Draw(sol)
-    m = r * k
-    for n in range(16):
-        a = 2 * math.pi * n / 16 + t * 0.3
-        largo = (285 if n % 2 else 245) * k
-        d.polygon([(m + math.cos(a - 0.085) * 185 * k, m + math.sin(a - 0.085) * 185 * k),
-                   (m + math.cos(a) * largo, m + math.sin(a) * largo),
-                   (m + math.cos(a + 0.085) * 185 * k, m + math.sin(a + 0.085) * 185 * k)], fill=(255, 190, 40, 255))
-    d.ellipse([m - 155 * k, m - 155 * k, m + 155 * k, m + 155 * k], fill=(255, 205, 60, 255))
-    capa = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
-    capa.paste(sol.resize((2 * r, 2 * r), Image.LANCZOS), (CENTRO_ICONO[0] - r, CENTRO_ICONO[1] - r))
-    return capa
-
-
-def pagina_palabra(palabra, frase, autor, fecha, nombre):
-    # La misma cortinilla de la palabra del día, con la cita y el autor debajo. El sol lo pone hacer_cortinilla
-    pequeno = Image.new("RGB", (192, 108))
-    pp = pequeno.load()
-    for y in range(108):
-        for x in range(192):
-            dx, dy = (x - 60) / 192, (y - 40) / 108
-            t = min(1.0, (dx * dx * 1.4 + dy * dy) ** 0.5 * 1.5)
-            pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((20, 44, 92), AZUL_NOCHE))
-    img = pequeno.resize((ANCHO, ALTO), Image.BICUBIC).convert("RGBA")
-    d = ImageDraw.Draw(img)
-
-    def f(tipo, tam):
-        return ImageFont.truetype(ruta_fuente(tipo), tam)
-    texto = "\u00ab" + (frase[:-1] if frase.endswith(".") else frase) + "\u00bb"
-    tp = 118
-    while d.textlength(palabra.upper(), font=f("titular", tp)) > 1060:
-        tp -= 4
-    tc = 58
-    while len(partir(d, texto, f("texto", tc), 1040, 9)) * tc * 1.35 > 400:
-        tc -= 2
-    lineas = partir(d, texto, f("texto", tc), 1040, 9)
-    alto = 58 + 26 + tp * 1.2 + 34 + len(lineas) * tc * 1.35 + 30 + 50 + 50
-    x, y = 150, (ALTO - alto) / 2
-    w = ancho_espaciado(d, "LA PALABRA DEL DÍA", f("marca", 28), 4)
-    etiqueta = degradado_h(int(w + 70), 58, ROJO, ROJO_OSCURO)
-    mascara = Image.new("L", etiqueta.size, 0)
-    ImageDraw.Draw(mascara).polygon([(0, 0), (etiqueta.width, 0), (etiqueta.width - 18, 58), (0, 58)], fill=255)
-    img.paste(etiqueta, (x, int(y)), mascara)
-    d = ImageDraw.Draw(img)
-    texto_espaciado(d, (x + 26, int(y) + 12), "LA PALABRA DEL DÍA", f("marca", 28), BLANCO, 4)
-    y += 58 + 26 + tp * 0.6
-    d.text((x, y), palabra.upper(), font=f("titular", tp), fill=BLANCO, anchor="lm")
-    y += tp * 0.6
-    d.rectangle([x, y, x + 320, y + 6], fill=ROJO)
-    y += 34 + tc * 0.68
-    for linea in lineas:
-        d.text((x, y), linea, font=f("texto", tc), fill=BLANCO, anchor="lm")
-        y += tc * 1.35
-    y += 30 - tc * 0.68 + 20
-    ta = 38
-    while autor and d.textlength(autor, font=f("titular", ta)) > 1060:
-        ta -= 1
-    d.text((x, y), autor, font=f("titular", ta), fill=(255, 205, 60), anchor="lm")
-    texto_espaciado(d, (x, int(y) + 40), fecha.upper(), f("texto", 26), GRIS_CLARO, 3)
-    img.save(nombre)
-    return nombre
-
-
-def tarjeta_palabra(palabra, frase, autor, nombre):
-    # La misma palabra con su cita para el clip vertical: todo va en el centro
+def tarjeta_palabra(palabra, frase, autor, nombre, titular=""):
+    # La palabra del día con su cita, sencilla y en el centro. También hace el letrero de la noticia central
     pequeno = Image.new("RGB", (192, 108))
     pp = pequeno.load()
     for y in range(108):
@@ -2252,20 +2185,40 @@ def tarjeta_palabra(palabra, frase, autor, nombre):
 
     def f(tipo, tam):
         return ImageFont.truetype(ruta_fuente(tipo), tam)
+    if titular:
+        # Noticia central: letrero, titular y fecha en el centro
+        w = d.textlength("NOTICIA CENTRAL", font=f("marca", 38))
+        d.rectangle([960 - w / 2 - 32, 262, 960 + w / 2 + 32, 328], fill=ROJO)
+        d.text((960, 295), "NOTICIA CENTRAL", font=f("marca", 38), fill=BLANCO, anchor="mm")
+        tam = 104
+        while len(partir(d, titular.upper(), f("titular", tam), 1500, 9)) > (2 if tam > 84 else 3):
+            tam -= 4
+        lineas = partir(d, titular.upper(), f("titular", tam), 1500, 9)
+        y = 350 + (330 - len(lineas) * tam * 1.2) / 2 + tam * 0.6
+        for linea in lineas:
+            d.text((960, y), linea, font=f("titular", tam), fill=BLANCO, anchor="mm")
+            y += tam * 1.2
+        d.rectangle([870, 704, 1050, 711], fill=ROJO)
+        d.text((960, 772), autor.upper(), font=f("texto", 32), fill=GRIS_CLARO, anchor="mm")
+        img.save(nombre)
+        return nombre
     w = d.textlength("LA PALABRA DEL DÍA", font=f("marca", 34))
-    d.rectangle([960 - w / 2 - 28, 84, 960 + w / 2 + 28, 142], fill=ROJO)
-    d.text((960, 113), "LA PALABRA DEL DÍA", font=f("marca", 34), fill=BLANCO, anchor="mm")
+    d.rectangle([960 - w / 2 - 28, 184, 960 + w / 2 + 28, 242], fill=ROJO)
+    d.text((960, 213), "LA PALABRA DEL DÍA", font=f("marca", 34), fill=BLANCO, anchor="mm")
     tam = 150
     while d.textlength(palabra.upper(), font=f("titular", tam)) > 1160:
         tam -= 6
-    d.text((960, 256), palabra.upper(), font=f("titular", tam), fill=BLANCO, anchor="mm")
-    d.rectangle([870, 350, 1050, 357], fill=ROJO)
+    d.text((960, 356), palabra.upper(), font=f("titular", tam), fill=BLANCO, anchor="mm")
+    d.rectangle([870, 450, 1050, 457], fill=ROJO)
+    if not frase:       # la entrada: solo la palabra; la cita aparece después
+        img.save(nombre)
+        return nombre
     texto = "\u00ab" + (frase[:-1] if frase.endswith(".") else frase) + "\u00bb"
     tam = 72
     while len(partir(d, texto, f("texto", tam), 1140, 9)) * tam * 1.3 > 320:
         tam -= 2
     lineas = partir(d, texto, f("texto", tam), 1140, 9)
-    y = 378 + (320 - len(lineas) * tam * 1.3) / 2 + tam * 0.65
+    y = 478 + (320 - len(lineas) * tam * 1.3) / 2 + tam * 0.65
     for linea in lineas:
         d.text((960, y), linea, font=f("texto", tam), fill=BLANCO, anchor="mm")
         y += tam * 1.3
@@ -2273,7 +2226,7 @@ def tarjeta_palabra(palabra, frase, autor, nombre):
         ta = 44
         while d.textlength(autor, font=f("titular", ta)) > 1140:
             ta -= 1
-        d.text((960, 748), autor, font=f("titular", ta), fill=(255, 205, 60), anchor="mm")
+        d.text((960, 848), autor, font=f("titular", ta), fill=(255, 205, 60), anchor="mm")
     img.save(nombre, quality=95)
     return nombre
 
@@ -2370,8 +2323,8 @@ def icono(seccion, t):
         return capa
     if seccion == "economia":
         return icono_economia(t)
-    if seccion == "palabra":
-        return icono_sol(t)
+    if seccion in ("palabra", "sencilla"):
+        return Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))   # sin dibujo: solo las letras
     return icono_globo(t)
 
 
@@ -3160,12 +3113,16 @@ def principal():
         if indice > 0:
             imagen = f"cortinilla_{indice:02d}.png"
             seccion = seccion_de(parte)
-            cortinilla(parte.get("palabra") or parte["titulo"], fecha, imagen, seccion,
-                       "NOTICIA CENTRAL" if parte.get("central") else "")
+            if parte.get("palabra"):
+                tarjeta_palabra(parte["palabra"], "", "", imagen)
+            elif parte.get("central"):
+                tarjeta_palabra("", "", fecha, imagen, titular=parte["titulo"])
+            else:
+                cortinilla(parte["titulo"], fecha, imagen, seccion)
             inicio = round(tiempo * FPS)
             tiempo += duracion_transicion
             cuadros = max(1, round(tiempo * FPS) - inicio)
-            tomas.append(hacer_cortinilla(numero, imagen, cuadros, seccion))
+            tomas.append(hacer_cortinilla(numero, imagen, cuadros, "sencilla" if parte.get("central") else seccion))
             audios.append("transicion.wav")
             numero += 1
         if indice == 0 and ultima > 0 and video_cabezote():
@@ -3252,8 +3209,7 @@ def principal():
             numero += 1
         for toma, desde in por_armar:
             if parte.get("palabra"):
-                pagina_palabra(parte["palabra"], parte["frase"], parte["autor"], fecha, "pagina_palabra.png")
-                tomas.append(hacer_cortinilla(toma["numero"], "pagina_palabra.png", toma["cuadros"], "palabra"))
+                tomas.append(hacer_cortinilla(toma["numero"], toma["archivo"], toma["cuadros"], "palabra"))
                 continue
             tomas.append(hacer_toma(**toma))
             if largo_cinta:

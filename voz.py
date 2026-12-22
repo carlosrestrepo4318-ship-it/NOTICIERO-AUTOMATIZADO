@@ -1,3 +1,4 @@
+import array
 import os
 import re
 import time
@@ -13,41 +14,55 @@ LETRAS_POR_PEDIDO = 3000     # pedazos grandes: menos pedidos por noticiero
 VOZ = "Kore"
 ESTILO = ("presentadora de noticiero colombiana, clara, cálida y profesional, con acento de Bogotá; pronuncia "
           "completa cada palabra, sin comerse sílabas, y con cuidado los nombres propios y las palabras largas")
+# La palabra del día la lee un compañero, con el mismo acento de ella
+VOZ_PALABRA = "Charon"
+ESTILO_PALABRA = ("periodista colombiano, voz de hombre profunda, cálida y con peso, con acento de Bogotá; lee despacio y "
+                  "solemne, como quien lee en voz alta de un gran libro; hace una pausa clara después de decir la palabra, otra "
+                  "después de nombrar al autor y el libro, y respeta cada coma de la cita; pronuncia completa cada palabra")
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 CLAVE = os.environ["GEMINI_API_KEY"]
 
 with open("guion.txt", encoding="utf-8") as f:
     texto = f.read()
 
-partes, actual = [], ""
+partes, actual = [], ""         # cada parte: (texto, voz, estilo)
 for parrafo in texto.split("\n"):
     parrafo = parrafo.strip()
     if not parrafo:
         continue
-    if actual and len(actual) + len(parrafo) > LETRAS_POR_PEDIDO:
-        partes.append(actual)
+    es_palabra = parrafo.startswith("La palabra del día es ")
+    if actual and (es_palabra or len(actual) + len(parrafo) > LETRAS_POR_PEDIDO):
+        partes.append((actual, VOZ, ESTILO))
         actual = ""
+    if es_palabra:
+        # Los renglones aparte marcan las pausas; las palabras son las mismas del guion
+        pausado = re.sub(r"^(La palabra del día es [^.]+\.)\s*", r"\1\n\n", parrafo)
+        pausado = re.sub(r"(Como (?:escribió|dice) [^:]+:)\s*", r"\1\n\n", pausado, count=1)
+        partes.append((pausado + "\n", VOZ_PALABRA, ESTILO_PALABRA))
+        continue
     actual += parrafo + "\n"
 if actual:
-    partes.append(actual)
+    partes.append((actual, VOZ, ESTILO))
 
 agotados = set()
 
 
-def pedir_audio(parte):
-    for vuelta in range(3):
+def pedir_audio(parte, voz=VOZ, estilo=ESTILO):
+    # Con la voz del compañero se prueba una vez con cada modelo; si no se puede, devuelve None y la lee ella
+    otra = voz != VOZ
+    for vuelta in range(1 if otra else 3):
         for modelo in MODELOS:
             if modelo in agotados:
                 continue
             for con_estilo in (True, False):
                 contenido = {"type": "text", "text": parte}
                 if con_estilo:
-                    contenido["annotations"] = [{"type": "speech_metadata", "style": ESTILO}]
+                    contenido["annotations"] = [{"type": "speech_metadata", "style": estilo}]
                 cuerpo = {
                     "model": modelo,
                     "input": [{"type": "user_input", "content": [contenido]}],
                     "response_format": {"type": "audio", "mime_type": "audio/l16", "sample_rate": 24000},
-                    "generation_config": {"speech_config": [{"voice": VOZ}]},
+                    "generation_config": {"speech_config": [{"voice": voz}]},
                 }
                 try:
                     r = requests.post(URL, headers={"x-goog-api-key": CLAVE}, json=cuerpo, timeout=400)
@@ -72,25 +87,55 @@ def pedir_audio(parte):
                 if r.status_code == 400 and con_estilo:
                     continue  # puede que ese modelo no acepte el estilo: se prueba sin él
                 if r.status_code in (400, 401, 403, 404):
-                    agotados.add(modelo)
+                    if not otra:
+                        agotados.add(modelo)
                 elif r.status_code == 429 and ("per day" in r.text or re.search(r"retry in \d+h", r.text)):
                     print(f"{modelo} ya no tiene cupo hoy")
                     agotados.add(modelo)
                 break
-        if len(agotados) == len(MODELOS):
+        if otra or len(agotados) == len(MODELOS):
             break
         print("Espero 40 segundos y pruebo otra vez")
         time.sleep(40)
+    if otra:
+        return None
     raise SystemExit("No se pudo crear la voz: se acabó el cupo de hoy en Gemini. Se renueva en la madrugada.")
 
 
+def fuerza(sonido):
+    # Qué tan duro suena, sin contar los silencios
+    muestras = [abs(x) for x in array.array("h", sonido) if abs(x) > 300]
+    return sum(muestras) / len(muestras) if muestras else 0
+
+
+def igualar(sonido, referencia):
+    # Un poco más de graves para que suene profundo, y al mismo volumen de ella
+    r = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "-",
+                        "-af", "volume=0.7,bass=g=4:f=130", "-f", "s16le", "-ar", "24000", "-ac", "1", "-"],
+                       input=sonido, capture_output=True)
+    nuevo = r.stdout if r.returncode == 0 and len(r.stdout) > len(sonido) * 0.9 else sonido
+    if fuerza(nuevo) and referencia:
+        factor = min(2.5, max(0.4, referencia / fuerza(nuevo)))
+        nuevo = array.array("h", (max(-32000, min(32000, int(x * factor))) for x in array.array("h", nuevo[:len(nuevo) // 2 * 2]))).tobytes()
+    return nuevo
+
+
 print(f"El guion tiene {len(texto)} letras; hago {len(partes)} pedidos de voz")
-audio = b""
-for i, parte in enumerate(partes):
+audio, volumen = b"", 0
+for i, (parte, voz, estilo) in enumerate(partes):
     if i > 0:
         time.sleep(20)
-        audio += b"\0" * 24000  # medio segundo de silencio entre pedazos
-    audio += pedir_audio(parte)
+        cambia = voz != VOZ or partes[i - 1][1] != VOZ
+        audio += b"\0" * (43200 if cambia else 24000)  # medio segundo de silencio; casi uno al cambiar de voz
+    sonido = pedir_audio(parte, voz, estilo)
+    if voz != VOZ and sonido is None:
+        print("La voz del compañero no se pudo hoy: la palabra del día la lee ella")
+        sonido = pedir_audio(parte)
+    elif voz != VOZ:
+        print("La palabra del día la lee", voz)
+        sonido = igualar(sonido, volumen)
+    volumen = volumen or fuerza(sonido)
+    audio += sonido
 
 with wave.open("noticiero.wav", "wb") as w:
     w.setnchannels(1)
