@@ -434,15 +434,12 @@ ahorro|S|Lo que una persona ahorra de sus ingresos, lo suma a su capital
 grandeza|RC|Si quieres ser grande, debes comenzar donde estás y con lo que eres
 emprendimiento|PR|La mano de los diligentes enriquece
 previsión|FW|Cuídate de los gastos pequeños: una pequeña fuga hunde un gran barco
-solidaridad|B|El dinero es como el abono: no es bueno si no se esparce
 trabajo|S|La propiedad que cada hombre tiene en su propio trabajo es la más sagrada e inviolable
 riqueza|W|Un hombre es rico en proporción a las cosas de las que puede prescindir
 planeación|LC|¿Cuál de vosotros, queriendo edificar una torre, no cuenta primero sentado los gastos?
 entrega|PB|Hagas lo que hagas, hazlo con todas tus fuerzas
-negocio|FW|Cuida tu tienda, y tu tienda te cuidará
 inteligencia|PR|Mejor es adquirir sabiduría que oro preciado
 logro|RC|La grandeza consiste en hacer grandes obras con pocos medios
-frugalidad|S|Todo hombre ahorrador es un benefactor público
 presente|FW|Un hoy vale por dos mañanas
 laboriosidad|PR|En toda labor hay fruto
 proceso|EP|Todas las cosas grandes crecen despacio
@@ -470,8 +467,6 @@ crecimiento|TAO|El árbol que llena los brazos nació del brote más pequeño
 libertad|Q|La libertad, Sancho, es uno de los más preciosos dones que a los hombres dieron los cielos
 pensamiento|A|Como piensa, así es; como sigue pensando, así permanece
 amistad|PR|En todo tiempo ama el amigo
-ánimo|Q|Bien podrán los encantadores quitarme la ventura, pero el esfuerzo y el ánimo, será imposible
-perdón|MA|La mejor manera de vengarse es no volverse como ellos
 búsqueda|MT|Buscad, y hallaréis; llamad, y se os abrirá
 perseverancia|Q|No hay camino tan llano que no tenga algún tropezón o barranco
 actitud|W|Influir en la calidad del día: esa es la más alta de las artes
@@ -484,10 +479,7 @@ disciplina|F|No pierdas el tiempo; ocúpate siempre en algo útil
 verdad|Q|La verdad adelgaza y no quiebra, y siempre anda sobre la mentira como el aceite sobre el agua
 sabiduría|PR|El que anda con los sabios, sabio será
 optimismo|Q|Habiendo durado mucho el mal, el bien está ya cerca
-amabilidad|PR|Panal de miel son los dichos suaves
-paciencia|Q|Será bien dar tiempo al tiempo; que no se ganó Zamora en una hora
 sencillez|TAO|El que está contento con lo que tiene es rico
-humildad|Q|Haz gala, Sancho, de la humildad de tu linaje
 tiempo|EC|Todo lo que se quiere debajo del cielo tiene su tiempo
 virtud|Q|La virtud vale por sí sola lo que la sangre no vale
 cuidado|PR|Sobre toda cosa guardada, guarda tu corazón, porque de él mana la vida
@@ -499,7 +491,9 @@ for n, x in enumerate(CITAS.split("\n")):
     if de_economia and n % 5 != 1 and n % 5 != 3:
         lista_citas.append(de_economia.pop(0))
 lista_citas += de_economia
-palabra, libro, cita = lista_citas[ahora.toordinal() % len(lista_citas)]
+# Una distinta cada día, en orden: la cuenta empieza el 22 de diciembre de 2026 con "dominio propio"
+primera = [x[0] for x in lista_citas].index("dominio propio")
+palabra, libro, cita = lista_citas[(primera + ahora.toordinal() - 739972) % len(lista_citas)]
 lineas_guion = [x.strip() for x in guion.split("\n") if x.strip()]
 if len(lineas_guion) > 2:
     lineas_guion.insert(len(lineas_guion) - 1, f"La palabra del día es {palabra}. {LIBROS[libro]}: {cita}" + ("" if cita[-1] in "?!" else "."))
