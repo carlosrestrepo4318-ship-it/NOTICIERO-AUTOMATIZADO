@@ -3185,7 +3185,7 @@ def principal():
                 otras = [c for c in aprobados if id(c) not in planeadas and not parte.get("cargos", {}).get(c.get("persona"))]
                 tipo, archivo = material_de_toma(numero, otras, parte, k)
                 credito = ultimo_credito
-                if not archivo and not bandera_puesta and es_colombia(parte["pais"]):
+                if not archivo and not bandera_puesta and (es_colombia(parte["pais"]) or not anterior):
                     bandera_puesta = True
                     archivo = bandera_de(parte, f"bandera_{numero:03d}.jpg")
                     tipo, credito = "foto" if archivo else "color", ""
