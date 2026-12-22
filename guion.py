@@ -232,9 +232,13 @@ va, en qué orden se cuenta cada cosa y cómo se mantiene pendiente a la audienc
 Con el material de abajo escribe un guion para leer en voz alta de unos 6 a 7 minutos (entre 880 y 1020 palabras), en español.
 Hoy es {fecha_hoy}.
 
+TITULARES CORTOS Y LLAMATIVOS: el oyente los entiende de una. Ejemplo de cómo se recorta: de "Los disparos se desataron
+mientras las tropas adelantaban operaciones ofensivas de control territorial en ese resguardo indígena" queda "Los disparos
+se desataron en resguardo indígena". Es solo un ejemplo: nunca copies esa frase.
+
 COMIENZO: el primer párrafo es el saludo con los titulares, y empieza exactamente con
 "{saludo}. Bienvenidos a Búho Noticias. Hoy es {fecha_hoy}. Estos son los titulares."
-Sigue de inmediato con 3 titulares, cada uno en una sola frase de máximo 12 palabras terminada en
+Sigue de inmediato con 3 titulares, cada uno en una sola frase de 5 a 10 palabras terminada en
 punto, con el dato más fuerte, para que den ganas de quedarse. Esos 3 titulares son de noticias que
 se cuentan después: el primer titular es SIEMPRE el de la noticia central. El párrafo termina con el tercer titular. No cuentes ni adelantes ninguna
 noticia antes de los titulares. No uses ningún otro saludo ni digas otra parte del día distinta.
@@ -400,72 +404,66 @@ if guion is None and incompleto:
 if guion is None:
     raise SystemExit("Gemini no pudo escribir el guion: está saturado. Intentar más tarde.")
 
-# ---------- La palabra del día: siempre constructiva; cambia cada día y tarda dos meses en repetirse ----------
-PALABRAS = """gratitud: Agradecer lo pequeño hace grande cualquier día
-esperanza: Siempre hay una puerta que todavía no hemos tocado
-paciencia: Lo que se cuida con calma crece con fuerza
-valentía: Ser valiente es dar el paso aunque tiemblen las piernas
-bondad: Un gesto amable puede cambiarle el día a alguien
-perseverancia: El que sigue caminando, aunque sea despacio, llega
-respeto: Tratar bien a los demás también habla bien de nosotros
-confianza: Cree en lo que sabes hacer y empieza hoy
-unión: Juntos cargamos mejor lo que a solas pesa
-alegría: Una sonrisa compartida vale por dos
-honestidad: Decir la verdad deja dormir tranquilo
-generosidad: Lo que se da de corazón siempre regresa
-humildad: Quien reconoce que puede aprender ya va adelante
-disciplina: Un poco cada día logra más que mucho una sola vez
-perdón: Soltar un rencor es quitarse un peso de la espalda
-solidaridad: Hoy podemos ser la ayuda que otro está esperando
-fe: Confiar también es una forma de avanzar
-serenidad: Respira hondo: con calma se piensa mejor
-responsabilidad: Cumplir la palabra abre caminos
-empatía: Ponerse en el lugar del otro acerca los corazones
-creatividad: Todo problema guarda una idea nueva
-optimismo: Hoy es una buena oportunidad para empezar de nuevo
-familia: El mejor regalo para los que amamos es nuestro tiempo
-amistad: Llama hoy a ese amigo que hace días no saludas
-servicio: Ayudar a otro también nos hace bien
-esfuerzo: Cada paso de hoy construye el mañana
-paz: La paz empieza por la manera en que hablamos en casa
-sabiduría: Escuchar enseña más que tener siempre la razón
-compromiso: Lo que se empieza con ganas se termina con orgullo
-tolerancia: Pensar distinto no nos hace enemigos
-amor: Lo que se hace con amor se nota
-determinación: Decidirse es la mitad del camino
-equilibrio: Trabajar es importante, y descansar también
-superación: Compárate solo con quien eras ayer
-lealtad: Estar en las buenas y en las malas vale oro
-curiosidad: Aprender algo nuevo mantiene joven la mente
-sencillez: Las cosas más valiosas casi nunca son cosas
-justicia: Hacer lo correcto vale, aunque nadie esté mirando
-entusiasmo: Ponle ganas a lo que haces y se contagia
-fortaleza: Ya superaste días difíciles; también podrás con este
-comprensión: Antes de juzgar, preguntemos
-gentileza: Un por favor y un gracias mejoran cualquier lugar
-constancia: Gota a gota también se llena el vaso
-libertad: Cada día podemos escoger cómo responder
-dignidad: Todo trabajo honrado merece respeto
-cuidado: Cuidarte también es cuidar a los que te quieren
-diálogo: Conversando se arregla lo que gritando se daña
-iniciativa: No esperes el momento perfecto: comienza con lo que tienes
-renovación: Cada amanecer trae una página en blanco
-armonía: Ordenar la casa y las ideas trae tranquilidad
-prudencia: Pensar antes de hablar evita muchas heridas
-voluntad: Querer hacerlo es el primer paso para lograrlo
-aprendizaje: Un error bien aprendido se vuelve experiencia
-ternura: Un abrazo a tiempo cura más de lo que parece
-propósito: Quien sabe para qué se levanta, se levanta con más fuerza
-colaboración: Cuando todos ponen un poco, alcanza para todos
-gozo: Celebra también los logros pequeños
-templanza: La calma en la tormenta también es fuerza
-ánimo: Vas mejor de lo que crees, sigue adelante
-hogar: Donde hay cariño siempre hay un lugar para volver"""
-lista_palabras = [x.split(": ", 1) for x in PALABRAS.split("\n")]
-palabra, frase = lista_palabras[ahora.toordinal() % len(lista_palabras)]
+# ---------- La palabra del día: con una cita de un gran libro. Todas se comprobaron en el libro original ----------
+# (las de libros en otro idioma son traducción propia). Cambia cada día y tarda mes y medio en repetirse
+LIBROS = {"Q": "Como escribió Miguel de Cervantes, en Don Quijote de la Mancha",
+          "PR": "Como dice la Biblia, en Proverbios", "EC": "Como dice la Biblia, en Eclesiastés",
+          "SA": "Como dice la Biblia, en Salmos", "RO": "Como dice la Biblia, en Romanos",
+          "MT": "Como dice la Biblia, en San Mateo",
+          "TAO": "Como escribió Lao Tse, en el Tao Te King", "W": "Como escribió Henry David Thoreau, en Walden",
+          "A": "Como escribió James Allen, en Como un hombre piensa",
+          "MC": "Como escribió Alejandro Dumas, en El conde de Montecristo",
+          "M": "Como escribió Louisa May Alcott, en Mujercitas", "F": "Como escribió Benjamin Franklin, en su Autobiografía",
+          "MA": "Como escribió Marco Aurelio, en Meditaciones"}
+CITAS = """esfuerzo|Q|No es un hombre más que otro si no hace más que otro
+sueños|W|Si uno avanza con confianza hacia sus sueños, y procura vivir la vida que ha imaginado, encontrará un éxito inesperado
+superación|PR|Siete veces cae el justo, y se torna a levantar
+comienzo|TAO|El viaje de mil millas comenzó con un solo paso
+oportunidad|Q|Donde una puerta se cierra, otra se abre
+visión|A|Sueña sueños altos, y así como sueñes, así llegarás a ser
+gratitud|Q|De gente bien nacida es agradecer los beneficios que reciben
+fortaleza|M|No les temo a las tormentas, porque estoy aprendiendo a navegar mi barco
+unión|EC|Mejores son dos que uno, porque tienen mejor paga de su trabajo
+aprendizaje|Q|El que lee mucho y anda mucho, ve mucho y sabe mucho
+dominio propio|TAO|El que vence a otros es fuerte; el que se vence a sí mismo es poderoso
+bondad|W|La bondad es la única inversión que nunca falla
+diligencia|Q|La diligencia es madre de la buena ventura
+serenidad|PR|La blanda respuesta quita la ira
+confianza|MC|Toda la sabiduría humana se resume en estas dos palabras: confiar y esperar
+responsabilidad|Q|Cada uno es artífice de su ventura
+felicidad|F|La felicidad no nace tanto de los grandes golpes de suerte como de las pequeñas ventajas de cada día
+constancia|SA|Los que sembraron con lágrimas, con regocijo segarán
+crecimiento|TAO|El árbol que llena los brazos nació del brote más pequeño
+libertad|Q|La libertad, Sancho, es uno de los más preciosos dones que a los hombres dieron los cielos
+pensamiento|A|Como piensa, así es; como sigue pensando, así permanece
+amistad|PR|En todo tiempo ama el amigo
+ánimo|Q|Bien podrán los encantadores quitarme la ventura, pero el esfuerzo y el ánimo, será imposible
+perdón|MA|La mejor manera de vengarse es no volverse como ellos
+búsqueda|MT|Buscad, y hallaréis; llamad, y se os abrirá
+perseverancia|Q|No hay camino tan llano que no tenga algún tropezón o barranco
+actitud|W|Influir en la calidad del día: esa es la más alta de las artes
+alegría|PR|El corazón alegre produce buena disposición
+esperanza|Q|Más vale buena esperanza que ruin posesión
+calma|A|La calma de la mente es una de las bellas joyas de la sabiduría
+generosidad|RO|No seas vencido de lo malo; mas vence con el bien el mal
+conocimiento|Q|Has de poner los ojos en quien eres, procurando conocerte a ti mismo
+disciplina|F|No pierdas el tiempo; ocúpate siempre en algo útil
+verdad|Q|La verdad adelgaza y no quiebra, y siempre anda sobre la mentira como el aceite sobre el agua
+sabiduría|PR|El que anda con los sabios, sabio será
+optimismo|Q|Habiendo durado mucho el mal, el bien está ya cerca
+amabilidad|PR|Panal de miel son los dichos suaves
+paciencia|Q|Será bien dar tiempo al tiempo; que no se ganó Zamora en una hora
+sencillez|TAO|El que está contento con lo que tiene es rico
+humildad|Q|Haz gala, Sancho, de la humildad de tu linaje
+tiempo|EC|Todo lo que se quiere debajo del cielo tiene su tiempo
+virtud|Q|La virtud vale por sí sola lo que la sangre no vale
+cuidado|PR|Sobre toda cosa guardada, guarda tu corazón, porque de él mana la vida
+valentía|Q|¿Hay encantos que valgan contra la verdadera valentía?"""
+lista_citas = [x.split("|") for x in CITAS.split("\n")]
+palabra, libro, cita = lista_citas[ahora.toordinal() % len(lista_citas)]
 lineas_guion = [x.strip() for x in guion.split("\n") if x.strip()]
 if len(lineas_guion) > 2:
-    lineas_guion.insert(len(lineas_guion) - 1, f"La palabra del día es {palabra}. {frase}.")
+    lineas_guion.insert(len(lineas_guion) - 1, f"La palabra del día es {palabra}. {LIBROS[libro]}: {cita}" + ("" if cita[-1] in "?!" else "."))
     guion = "\n\n".join(lineas_guion)
 
 with open("guion.txt", "w", encoding="utf-8") as f:
