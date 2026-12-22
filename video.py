@@ -1995,14 +1995,6 @@ def cortinilla(titulo, fecha, nombre, seccion="general", marca=""):
                 t = min(1.0, (dx * dx * 1.4 + dy * dy) ** 0.5 * 1.5)
                 pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((20, 44, 92), AZUL_NOCHE))
         img = pequeno.resize((W, H), Image.BICUBIC).convert("RGBA")
-
-        # Luces desenfocadas
-        luces = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        dl = ImageDraw.Draw(luces)
-        for cx, cy, r, color in [(1500, 260, 220, (60, 120, 255, 70)), (1720, 760, 160, (225, 6, 44, 60)),
-                                 (1180, 900, 120, (90, 160, 255, 45)), (300, 150, 180, (60, 110, 230, 35))]:
-            dl.ellipse([S(cx - r), S(cy - r), S(cx + r), S(cy + r)], fill=color)
-        img.alpha_composite(luces.filter(ImageFilter.GaussianBlur(S(70))))
     d = ImageDraw.Draw(img)
     x = S(150)
     # Etiqueta
@@ -2180,14 +2172,81 @@ def icono_balon(t, centro=None, radio=None, halo_color=(70, 130, 255, 60)):
     return capa
 
 
+def icono_sol(t):
+    # Un sol que gira despacio, para la palabra del día
+    k, r = 3, 300
+    sol = Image.new("RGBA", (2 * r * k, 2 * r * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(sol)
+    m = r * k
+    for n in range(16):
+        a = 2 * math.pi * n / 16 + t * 0.3
+        largo = (285 if n % 2 else 245) * k
+        d.polygon([(m + math.cos(a - 0.085) * 185 * k, m + math.sin(a - 0.085) * 185 * k),
+                   (m + math.cos(a) * largo, m + math.sin(a) * largo),
+                   (m + math.cos(a + 0.085) * 185 * k, m + math.sin(a + 0.085) * 185 * k)], fill=(255, 190, 40, 255))
+    d.ellipse([m - 155 * k, m - 155 * k, m + 155 * k, m + 155 * k], fill=(255, 205, 60, 255))
+    capa = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
+    capa.paste(sol.resize((2 * r, 2 * r), Image.LANCZOS), (CENTRO_ICONO[0] - r, CENTRO_ICONO[1] - r))
+    return capa
+
+
+def pagina_palabra(palabra, frase, autor, fecha, nombre):
+    # La misma cortinilla de la palabra del día, con la cita y el autor debajo. El sol lo pone hacer_cortinilla
+    pequeno = Image.new("RGB", (192, 108))
+    pp = pequeno.load()
+    for y in range(108):
+        for x in range(192):
+            dx, dy = (x - 60) / 192, (y - 40) / 108
+            t = min(1.0, (dx * dx * 1.4 + dy * dy) ** 0.5 * 1.5)
+            pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((20, 44, 92), AZUL_NOCHE))
+    img = pequeno.resize((ANCHO, ALTO), Image.BICUBIC).convert("RGBA")
+    d = ImageDraw.Draw(img)
+
+    def f(tipo, tam):
+        return ImageFont.truetype(ruta_fuente(tipo), tam)
+    texto = "\u00ab" + (frase[:-1] if frase.endswith(".") else frase) + "\u00bb"
+    tp = 118
+    while d.textlength(palabra.upper(), font=f("titular", tp)) > 1060:
+        tp -= 4
+    tc = 58
+    while len(partir(d, texto, f("texto", tc), 1040, 9)) * tc * 1.35 > 400:
+        tc -= 2
+    lineas = partir(d, texto, f("texto", tc), 1040, 9)
+    alto = 58 + 26 + tp * 1.2 + 34 + len(lineas) * tc * 1.35 + 30 + 50 + 50
+    x, y = 150, (ALTO - alto) / 2
+    w = ancho_espaciado(d, "LA PALABRA DEL DÍA", f("marca", 28), 4)
+    etiqueta = degradado_h(int(w + 70), 58, ROJO, ROJO_OSCURO)
+    mascara = Image.new("L", etiqueta.size, 0)
+    ImageDraw.Draw(mascara).polygon([(0, 0), (etiqueta.width, 0), (etiqueta.width - 18, 58), (0, 58)], fill=255)
+    img.paste(etiqueta, (x, int(y)), mascara)
+    d = ImageDraw.Draw(img)
+    texto_espaciado(d, (x + 26, int(y) + 12), "LA PALABRA DEL DÍA", f("marca", 28), BLANCO, 4)
+    y += 58 + 26 + tp * 0.6
+    d.text((x, y), palabra.upper(), font=f("titular", tp), fill=BLANCO, anchor="lm")
+    y += tp * 0.6
+    d.rectangle([x, y, x + 320, y + 6], fill=ROJO)
+    y += 34 + tc * 0.68
+    for linea in lineas:
+        d.text((x, y), linea, font=f("texto", tc), fill=BLANCO, anchor="lm")
+        y += tc * 1.35
+    y += 30 - tc * 0.68 + 20
+    ta = 38
+    while autor and d.textlength(autor, font=f("titular", ta)) > 1060:
+        ta -= 1
+    d.text((x, y), autor, font=f("titular", ta), fill=(255, 205, 60), anchor="lm")
+    texto_espaciado(d, (x, int(y) + 40), fecha.upper(), f("texto", 26), GRIS_CLARO, 3)
+    img.save(nombre)
+    return nombre
+
+
 def tarjeta_palabra(palabra, frase, autor, nombre):
-    # La palabra del día con su cita, en los colores del noticiero. Todo va en el centro, para que sirva también en el clip
+    # La misma palabra con su cita para el clip vertical: todo va en el centro
     pequeno = Image.new("RGB", (192, 108))
     pp = pequeno.load()
     for y in range(108):
         for x in range(192):
             t = min(1.0, (((x - 96) / 192) ** 2 * 1.4 + ((y - 42) / 108) ** 2) ** 0.5 * 1.7)
-            pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((30, 66, 134), AZUL_NOCHE))
+            pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((20, 44, 92), AZUL_NOCHE))
     img = pequeno.resize((ANCHO, ALTO), Image.BICUBIC)
     d = ImageDraw.Draw(img)
 
@@ -2214,7 +2273,7 @@ def tarjeta_palabra(palabra, frase, autor, nombre):
         ta = 44
         while d.textlength(autor, font=f("titular", ta)) > 1140:
             ta -= 1
-        d.text((960, 748), autor, font=f("titular", ta), fill=(150, 190, 255), anchor="mm")
+        d.text((960, 748), autor, font=f("titular", ta), fill=(255, 205, 60), anchor="mm")
     img.save(nombre, quality=95)
     return nombre
 
@@ -2311,6 +2370,8 @@ def icono(seccion, t):
         return capa
     if seccion == "economia":
         return icono_economia(t)
+    if seccion == "palabra":
+        return icono_sol(t)
     return icono_globo(t)
 
 
@@ -2518,7 +2579,7 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
 # ---------------- CINTA DE LA NOTICIA ECONÓMICA: valores del día y titulares ----------------
 TRM = "https://www.datos.gov.co/resource/32sa-8pi3.json"          # dólar oficial, Superintendencia Financiera
 MONEDAS = "https://api.frankfurter.dev/v1/latest"                 # Banco Central Europeo
-CINTA_ALTO, CINTA_PASO = 80, 200     # alto en puntos y cuántos puntos corre por segundo
+CINTA_ALTO, CINTA_PASO = 70, 180     # alto en puntos y cuántos puntos corre por segundo
 
 
 def pesos(valor):
@@ -2555,7 +2616,7 @@ def valores_del_dia():
 
 def crear_cinta(valores, titulares):
     # Una tira larga que se repite, y el letrero fijo de la izquierda. Devuelve el largo de una vuelta
-    f, fm = ImageFont.truetype(ruta_fuente("titular"), 42), ImageFont.truetype(ruta_fuente("marca"), 36)
+    f, fm = ImageFont.truetype(ruta_fuente("titular"), 36), ImageFont.truetype(ruta_fuente("marca"), 31)
     d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
     piezas = []         # (texto, color, cambio, espacio después)
     for nombre, valor, cambio in valores:
@@ -2786,7 +2847,7 @@ def hacer_clips(partes, registros, voces, cortes, segundo, fecha):
     antes, tareas = 0, []
     cinta = crear_cinta_clip(partes) if CINTA_EN_CLIPS else 0
     for indice, parte in enumerate(partes):
-        if indice in registros:
+        if indice in registros and not parte.get("palabra"):   # los clips van sin la palabra del día
             tareas.append((indice, parte, antes))
         antes += len(palabras_de(parte["texto"]))
 
@@ -2977,7 +3038,7 @@ def guardar_descripcion(partes, fecha):
     etiquetas = {"nacional": "#Colombia", "internacional": "#Mundo", "deportes_nacional": "#FutbolColombiano",
                  "deportes_internacional": "#Futbol", "economia": "#Economia", "salud": "#Salud", "ciencia": "#Ciencia", "tecnologia": "#Tecnologia",
                  "palabra": "#PalabraDelDia"}
-    for n, p in enumerate(partes[1:], 1):
+    for n, p in enumerate([x for x in partes[1:] if not x.get("palabra")], 1):
         primera = re.split(r"(?<=[.!?])\s+", p["texto"])[0]
         lineas += ["", f"--- Clip {n:02d} ---", p["titulo"], primera,
                    f"{etiquetas.get(seccion_de(p), '#Actualidad')} #Noticias #BuhoNoticias"]
@@ -3190,6 +3251,10 @@ def principal():
             por_armar.append((anterior, inicio / FPS - comienzo_nota))
             numero += 1
         for toma, desde in por_armar:
+            if parte.get("palabra"):
+                pagina_palabra(parte["palabra"], parte["frase"], parte["autor"], fecha, "pagina_palabra.png")
+                tomas.append(hacer_cortinilla(toma["numero"], "pagina_palabra.png", toma["cuadros"], "palabra"))
+                continue
             tomas.append(hacer_toma(**toma))
             if largo_cinta:
                 poner_cinta(tomas[-1], desde, toma["cuadros"], largo_cinta)

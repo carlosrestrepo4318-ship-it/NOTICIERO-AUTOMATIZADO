@@ -405,7 +405,7 @@ if guion is None:
     raise SystemExit("Gemini no pudo escribir el guion: está saturado. Intentar más tarde.")
 
 # ---------- La palabra del día: con una cita de un gran libro. Todas se comprobaron en el libro original ----------
-# (las de libros en otro idioma son traducción propia). Cambia cada día y tarda mes y medio en repetirse
+# (las de libros en otro idioma son traducción propia). Cambia cada día y tarda más de dos meses en repetirse
 LIBROS = {"Q": "Como escribió Miguel de Cervantes, en Don Quijote de la Mancha",
           "PR": "Como dice la Biblia, en Proverbios", "EC": "Como dice la Biblia, en Eclesiastés",
           "SA": "Como dice la Biblia, en Salmos", "RO": "Como dice la Biblia, en Romanos",
@@ -414,7 +414,40 @@ LIBROS = {"Q": "Como escribió Miguel de Cervantes, en Don Quijote de la Mancha"
           "A": "Como escribió James Allen, en Como un hombre piensa",
           "MC": "Como escribió Alejandro Dumas, en El conde de Montecristo",
           "M": "Como escribió Louisa May Alcott, en Mujercitas", "F": "Como escribió Benjamin Franklin, en su Autobiografía",
-          "MA": "Como escribió Marco Aurelio, en Meditaciones"}
+          "MA": "Como escribió Marco Aurelio, en Meditaciones",
+          "S": "Como escribió Adam Smith, en La riqueza de las naciones",
+          "FW": "Como escribió Benjamin Franklin, en El camino a la riqueza",
+          "B": "Como escribió Francis Bacon, en sus Ensayos", "E": "Como escribió Ralph Waldo Emerson, en La conducta de la vida",
+          "PB": "Como escribió Phineas Barnum, en El arte de hacer dinero",
+          "RC": "Como escribió Russell Conwell, en Acres de diamantes",
+          "LC": "Como dice la Biblia, en San Lucas", "EP": "Como escribió Epicteto, en sus Máximas",
+          "AR": "Como escribió Aristóteles, en su Ética"}
+# De trabajo, dinero y crecimiento económico
+CITAS_ECONOMIA = """prosperidad|FW|Si quieres ser rico, piensa en ahorrar tanto como en ganar
+iniciativa|B|El sabio crea más oportunidades de las que encuentra
+prudencia|S|Lo que es prudencia en el manejo de cada familia, difícilmente puede ser locura en el de un gran reino
+salud|E|La primera riqueza es la salud
+finanzas|PB|El dinero es un excelente sirviente, pero un amo terrible
+reputación|PR|De más estima es la buena fama que las muchas riquezas
+persistencia|FW|Los golpes pequeños derriban grandes robles
+ahorro|S|Lo que una persona ahorra de sus ingresos, lo suma a su capital
+grandeza|RC|Si quieres ser grande, debes comenzar donde estás y con lo que eres
+emprendimiento|PR|La mano de los diligentes enriquece
+previsión|FW|Cuídate de los gastos pequeños: una pequeña fuga hunde un gran barco
+solidaridad|B|El dinero es como el abono: no es bueno si no se esparce
+trabajo|S|La propiedad que cada hombre tiene en su propio trabajo es la más sagrada e inviolable
+riqueza|W|Un hombre es rico en proporción a las cosas de las que puede prescindir
+planeación|LC|¿Cuál de vosotros, queriendo edificar una torre, no cuenta primero sentado los gastos?
+entrega|PB|Hagas lo que hagas, hazlo con todas tus fuerzas
+negocio|FW|Cuida tu tienda, y tu tienda te cuidará
+inteligencia|PR|Mejor es adquirir sabiduría que oro preciado
+logro|RC|La grandeza consiste en hacer grandes obras con pocos medios
+frugalidad|S|Todo hombre ahorrador es un benefactor público
+presente|FW|Un hoy vale por dos mañanas
+laboriosidad|PR|En toda labor hay fruto
+proceso|EP|Todas las cosas grandes crecen despacio
+lectura|B|La lectura hace al hombre completo; la conversación, ágil; y la escritura, preciso
+hábito|AR|Haciendo lo justo llegamos a ser justos"""
 CITAS = """esfuerzo|Q|No es un hombre más que otro si no hace más que otro
 sueños|W|Si uno avanza con confianza hacia sus sueños, y procura vivir la vida que ha imaginado, encontrará un éxito inesperado
 superación|PR|Siete veces cae el justo, y se torna a levantar
@@ -459,7 +492,13 @@ tiempo|EC|Todo lo que se quiere debajo del cielo tiene su tiempo
 virtud|Q|La virtud vale por sí sola lo que la sangre no vale
 cuidado|PR|Sobre toda cosa guardada, guarda tu corazón, porque de él mana la vida
 valentía|Q|¿Hay encantos que valgan contra la verdadera valentía?"""
-lista_citas = [x.split("|") for x in CITAS.split("\n")]
+lista_citas, de_economia = [], [x.split("|") for x in CITAS_ECONOMIA.split("\n")]
+for n, x in enumerate(CITAS.split("\n")):
+    # Se alternan: una o dos de crecimiento personal y una de trabajo y economía
+    lista_citas.append(x.split("|"))
+    if de_economia and n % 5 != 1 and n % 5 != 3:
+        lista_citas.append(de_economia.pop(0))
+lista_citas += de_economia
 palabra, libro, cita = lista_citas[ahora.toordinal() % len(lista_citas)]
 lineas_guion = [x.strip() for x in guion.split("\n") if x.strip()]
 if len(lineas_guion) > 2:
