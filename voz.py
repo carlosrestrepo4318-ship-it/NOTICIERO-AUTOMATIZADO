@@ -11,7 +11,8 @@ import requests
 MODELOS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview"]
 LETRAS_POR_PEDIDO = 3000     # pedazos grandes: menos pedidos por noticiero
 VOZ = "Kore"
-ESTILO = "presentadora de noticiero, clara, cálida y profesional"
+ESTILO = ("presentadora de noticiero colombiana, clara, cálida y profesional, con acento de Bogotá; pronuncia "
+          "completa cada palabra, sin comerse sílabas, y con cuidado los nombres propios y las palabras largas")
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 CLAVE = os.environ["GEMINI_API_KEY"]
 
