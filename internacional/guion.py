@@ -116,6 +116,13 @@ FUENTES = [
         ("La Prensa Gráfica (El Salvador)", "https://www.laprensagrafica.com/rss/internacional.xml"),
         ("El Heraldo (Honduras)", "https://www.elheraldo.hn/rss"), ("Confidencial (Nicaragua)", "https://confidencial.digital/feed/"),
         ("Diario Libre (R. Dominicana)", "https://www.diariolibre.com/rss/mundo.xml")]),
+    # De Rusia, Irán e Irak, medios independientes y no los del gobierno
+    ("UCRANIA, RUSIA, IRÁN, IRAK Y ALEMANIA", 6, [
+        ("The Kyiv Independent (Ucrania)", "https://kyivindependent.com/news-archive/rss/"),
+        ("Ukrainska Pravda (Ucrania)", "https://www.pravda.com.ua/eng/rss/"),
+        ("Meduza (Rusia)", "https://meduza.io/rss/en/all"), ("The Moscow Times (Rusia)", "https://www.themoscowtimes.com/rss/news"),
+        ("IranWire (Irán)", "https://iranwire.com/en/feed/"), ("Rudaw (Irak)", "https://www.rudaw.net/english/rss"),
+        ("Der Spiegel (Alemania)", "https://www.spiegel.de/international/index.rss")]),
     ("ASIA, ÁFRICA Y ORIENTE MEDIO", 8, [
         ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"), ("The Hindu (India)", "https://www.thehindu.com/news/international/feeder/default.rss"),
         ("The Japan Times", "https://www.japantimes.co.jp/feed/"), ("The Straits Times (Singapur)", "https://www.straitstimes.com/news/world/rss.xml"),
