@@ -262,8 +262,8 @@ Devuelve solo un JSON: {"partes": [ ... ]}, con un objeto por cada párrafo, en 
 con nombre y cargo o equipo si hace falta. Mal: "Indiana Fernández se suma a Argentina". Bien: "Indiana Fernández, nueva
 asistente de la selección argentina femenina". Con palabras propias, nunca igual al título del medio. Para el saludo y la
 despedida, "NOTICIERO".
-"seccion": una de estas: "saludo", "nacional", "internacional", "deportes_nacional", "deportes_internacional",
-"salud", "tecnologia", "farandula", "despedida".
+"seccion": una de estas: "saludo", "nacional", "internacional", "economia", "deportes_nacional", "deportes_internacional",
+"salud", "ciencia", "tecnologia", "palabra" (la palabra del día), "despedida".
 "pais": el país donde ocurre la noticia, en inglés ("Colombia" para el saludo, la despedida y toda noticia nacional).
 "miniatura": solo para el saludo: {"ver": frase corta en inglés de la foto más fuerte para la noticia principal, con
 personas o vehículos en acción y el país, como "colombian army soldiers with rifles in the jungle"; nunca fuego, humo ni
@@ -307,7 +307,8 @@ Corea del Norte", van los tres):
 {"codigo": código de dos letras, "palabra": la palabra exacta donde se nombra}. Si no hay, [].
 "frases": 4 frases cortísimas, de 4 a 8 palabras cada una, con lo más importante del párrafo, en el orden en que se dice,
 que se entiendan solas. Si el párrafo dice "Los disparos se desataron mientras las tropas adelantaban operaciones ofensivas
-de control territorial en ese resguardo indígena", la frase es "Los disparos se desataron en resguardo indígena".
+de control territorial en ese resguardo indígena", la frase es "Los disparos se desataron en resguardo indígena". Eso es
+SOLO un ejemplo de cómo recortar: nunca copies esa frase; recorta igual de corto lo que diga cada párrafo.
 "lugar": si es un hecho que pasó en un sitio concreto, ese sitio para un mapa, del más pequeño al más grande, por ejemplo
 "Silvia, Cauca, Colombia" o "San Salvador, El Salvador"; si no hay sitio claro o es solo un país, "".
 Para el saludo y la despedida deja vacías las listas "personas", "escenas" y "banderas".
@@ -499,6 +500,14 @@ def dividir_guion(guion):
         p = datos.get(n) or {"titulo": " ".join(texto.split()[:7]) if 1 < n < len(parrafos) else "NOTICIERO"}
         partes.append(armar_parte(texto, p, n == 1, n == len(parrafos)))
     corregir_titulares(partes)
+    for n, p in enumerate(partes):
+        m = re.match(r"La palabra del día es ([^.]+)\.\s*(.*)", p["texto"], flags=re.S)
+        if m:
+            p.update(titulo="La palabra del día: " + m[1].strip(), seccion="palabra", palabra=m[1].strip(), frase=m[2].strip(),
+                     personajes=[], escenas=[], palabras=[], archivo=[], busquedas=[], banderas=[], lugar="", frases=[])
+        elif p["seccion"].lower().startswith("econom") and n > 1 and not any(x.get("central") for x in partes):
+            # La que va justo antes de la económica es la noticia central del día
+            partes[n - 1]["central"] = True
     return partes
 
 
@@ -2027,7 +2036,7 @@ def rotulo(titulo, fecha, nombre, marca="NOTICIERO", logo=True):
     img.resize((ANCHO, ALTO), Image.LANCZOS).save(nombre)
 
 
-def cortinilla(titulo, fecha, nombre, seccion="general"):
+def cortinilla(titulo, fecha, nombre, seccion="general", marca=""):
     W, H = S(ANCHO), S(ALTO)
     con_video = fondo_de(seccion) is not None
     if con_video:
@@ -2059,7 +2068,7 @@ def cortinilla(titulo, fecha, nombre, seccion="general"):
     x = S(150)
     # Etiqueta
     fb = letra("marca", 28)
-    marca = ETIQUETAS.get(seccion, "NOTICIERO")
+    marca = marca or ETIQUETAS.get(seccion, "NOTICIERO")
     wb = ancho_espaciado(d, marca, fb, 4)
     etiqueta = degradado_h(int(wb + S(70)), S(58), ROJO, ROJO_OSCURO)
     mascara = Image.new("L", etiqueta.size, 0)
@@ -2097,9 +2106,10 @@ def cortinilla(titulo, fecha, nombre, seccion="general"):
 
 # ---------------- ÍCONOS ANIMADOS DE LA CORTINILLA ----------------
 
-ETIQUETAS = {"nacional": "NACIONAL", "internacional": "INTERNACIONAL", "deportes": "DEPORTES",
+ETIQUETAS = {"nacional": "NACIONAL", "internacional": "INTERNACIONAL", "economia": "ECONOMÍA", "deportes": "DEPORTES",
              "deportes_nacional": "DEPORTES", "deportes_internacional": "DEPORTES",
-             "salud": "SALUD", "tecnologia": "TECNOLOGÍA", "farandula": "FARÁNDULA"}
+             "salud": "MEDICINA", "ciencia": "CIENCIA", "tecnologia": "TECNOLOGÍA",
+             "palabra": "LA PALABRA DEL DÍA"}
 PALABRAS_DEPORTE = ["soccer", "football", "stadium", "cycling", "tennis", "sport", "athlete",
                     "boxing", "basketball", "baseball", "race", "olympic", "goal", "futbol"]
 # Si en el proyecto existe uno de estos videos, se usa de fondo en esa cortinilla
@@ -2231,6 +2241,67 @@ def icono_balon(t, centro=None, radio=None, halo_color=(70, 130, 255, 60)):
     return capa
 
 
+def icono_sol(t):
+    # Un sol que gira despacio, para la palabra del día
+    k = 2
+    capa = Image.new("RGBA", (ANCHO * k, ALTO * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(capa)
+    cx, cy = CENTRO_ICONO[0] * k, CENTRO_ICONO[1] * k
+    for n in range(16):
+        a = 2 * math.pi * n / 16 + t * 0.35
+        largo = (285 if n % 2 else 245) * k
+        d.polygon([(cx + math.cos(a - 0.085) * 185 * k, cy + math.sin(a - 0.085) * 185 * k),
+                   (cx + math.cos(a) * largo, cy + math.sin(a) * largo),
+                   (cx + math.cos(a + 0.085) * 185 * k, cy + math.sin(a + 0.085) * 185 * k)], fill=(255, 190, 40, 235))
+    d.ellipse([cx - 155 * k, cy - 155 * k, cx + 155 * k, cy + 155 * k], fill=(255, 205, 60, 255))
+    return capa.resize((ANCHO, ALTO), Image.LANCZOS)
+
+
+def tarjeta_palabra(palabra, frase, nombre):
+    # La palabra del día en grande sobre un amanecer. Todo va en el centro, para que también sirva en el clip vertical
+    img = Image.new("RGB", (ANCHO, ALTO))
+    d = ImageDraw.Draw(img)
+    tonos = [(0, (18, 42, 98)), (0.5, (62, 74, 142)), (0.8, (226, 122, 84)), (1, (255, 196, 92))]
+    for y in range(ALTO):
+        u = y / ALTO
+        (a, ca), (b, cb) = next((x, z) for x, z in zip(tonos, tonos[1:]) if u <= z[0])
+        d.line([(0, y), (ANCHO, y)], fill=tuple(int(m + (n - m) * (u - a) / (b - a)) for m, n in zip(ca, cb)))
+    f0 = ImageFont.truetype(ruta_fuente("marca"), 44)
+    d.text((960, 175), "LA PALABRA DEL DÍA", font=f0, fill=(255, 214, 90), anchor="mm")
+    tam = 190
+    while d.textlength(palabra.upper(), font=ImageFont.truetype(ruta_fuente("titular"), tam)) > 1180:
+        tam -= 6
+    d.text((960, 345), palabra.upper(), font=ImageFont.truetype(ruta_fuente("titular"), tam), fill=BLANCO, anchor="mm")
+    d.rectangle([860, 470, 1060, 478], fill=ROJO)
+    f = ImageFont.truetype(ruta_fuente("titular"), 58)
+    for n, linea in enumerate(partir(d, frase.rstrip("."), f, 1120, 3)):
+        d.text((960, 560 + n * 78), linea, font=f, fill=BLANCO, anchor="mm")
+    img.save(nombre, quality=95)
+    return nombre
+
+
+def icono_economia(t):
+    # Barras que crecen y una moneda con el signo pesos
+    k = 2
+    capa = Image.new("RGBA", (ANCHO * k, ALTO * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(capa)
+    base, x0 = 760, 1290
+    for n, alto in enumerate((190, 300, 235, 390)):
+        listo = min(1.0, max(0.0, (t - 0.08 * n) / 0.55))
+        alto *= 1 - (1 - listo) ** 3
+        x = x0 + n * 112
+        color = (*ROJO, 235) if n == 3 else (90, 140, 225, 200)
+        d.rectangle([x * k, (base - alto) * k, (x + 78) * k, base * k], fill=color)
+    d.rectangle([(x0 - 24) * k, base * k, (x0 + 440) * k, (base + 6) * k], fill=(255, 255, 255, 120))
+    ancho = max(0.12, abs(math.cos(t * 1.6)))
+    cx, cy, r = 1420, 330, 92
+    d.ellipse([(cx - r * ancho) * k, (cy - r) * k, (cx + r * ancho) * k, (cy + r) * k], fill=(246, 190, 40, 255),
+              outline=(190, 135, 10, 255), width=8 * k)
+    if ancho > 0.55:
+        d.text((cx * k, cy * k), "$", font=ImageFont.truetype(ruta_fuente("titular"), 108 * k), fill=(120, 80, 0, 255), anchor="mm")
+    return capa.resize((ANCHO, ALTO), Image.LANCZOS)
+
+
 def icono_globo(t):
     k = 2
     cx, cy, R = CENTRO_ICONO[0] * k, CENTRO_ICONO[1] * k, (RADIO_ICONO + 60) * k
@@ -2299,6 +2370,10 @@ def icono(seccion, t):
         capa = icono_balon(t)
         capa.alpha_composite(icono_globo(t))
         return capa
+    if seccion == "economia":
+        return icono_economia(t)
+    if seccion == "palabra":
+        return icono_sol(t)
     return icono_globo(t)
 
 
@@ -2501,6 +2576,103 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
     return tomas
 
 
+# ---------------- CINTA DE LA NOTICIA ECONÓMICA: valores del día y titulares ----------------
+TRM = "https://www.datos.gov.co/resource/32sa-8pi3.json"          # dólar oficial, Superintendencia Financiera
+MONEDAS = "https://api.frankfurter.dev/v1/latest"                 # Banco Central Europeo
+CINTA_ALTO, CINTA_PASO = 60, 170     # alto en puntos y cuántos puntos corre por segundo
+
+
+def pesos(valor):
+    # 3405.82 -> $3.405,82
+    return "$" + f"{valor:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def valores_del_dia():
+    # [(nombre, valor, cambio)] solo con datos oficiales y de hoy; si algo falla, no se inventa: no sale
+    valores = []
+    hoy = datetime.datetime.now(ZoneInfo("America/Bogota")).date()
+    try:
+        r = requests.get(TRM, headers=CABECERA, timeout=30, params={"$order": "vigenciadesde DESC", "$limit": 5})
+        filas = [(x["vigenciadesde"][:10], x["vigenciahasta"][:10], float(x["valor"])) for x in r.json()]
+        # La de hoy (después de las 6 p. m. ya aparece también la de mañana)
+        n = next(i for i, (a, b, _) in enumerate(filas) if a <= hoy.isoformat() <= b)
+        dolar = filas[n][2]
+        valores.append(("DÓLAR (TRM)", pesos(dolar), dolar - filas[n + 1][2] if n + 1 < len(filas) else 0))
+    except Exception as error:
+        print("Cinta: no pude leer el dólar de hoy:", type(error).__name__, str(error)[:100])
+        return []
+    try:
+        r = requests.get(MONEDAS, headers=CABECERA, timeout=30, params={"base": "USD", "symbols": "EUR,GBP,BRL,MXN"}).json()
+        dias = (hoy - datetime.datetime.strptime(r["date"], "%Y-%m-%d").date()).days
+        if 0 <= dias <= 6:
+            for codigo, nombre in (("EUR", "EURO"), ("GBP", "LIBRA"), ("BRL", "REAL"), ("MXN", "PESO MEXICANO")):
+                if r["rates"].get(codigo):
+                    valores.append((nombre, pesos(dolar / float(r["rates"][codigo])), 0))
+    except Exception as error:
+        print("Cinta: no pude leer las otras monedas:", type(error).__name__, str(error)[:100])
+    print("Cinta:", valores)
+    return valores
+
+
+def crear_cinta(valores, titulares):
+    # Una tira larga que se repite, y el letrero fijo de la izquierda. Devuelve el largo de una vuelta
+    f, fm = ImageFont.truetype(ruta_fuente("titular"), 30), ImageFont.truetype(ruta_fuente("marca"), 26)
+    d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    piezas = []         # (texto, color, cambio, espacio después)
+    for nombre, valor, cambio in valores:
+        piezas += [(nombre, GRIS_CLARO, 0, 14), (valor, BLANCO, cambio, 60)]
+    for t in titulares:
+        piezas += [("•", (255, 90, 110), 0, 18), (t.upper(), BLANCO, 0, 60)]
+    if not piezas:
+        return 0
+    largo = int(sum(d.textlength(t, font=f) + (34 if cambio else 0) + e for t, _, cambio, e in piezas))
+    vueltas = 2 + math.ceil(ANCHO / largo)
+    img = Image.new("RGB", (largo * vueltas, CINTA_ALTO), (6, 16, 40))
+    d = ImageDraw.Draw(img)
+    x = 0
+    for _ in range(vueltas):
+        inicio = x
+        for t, color, cambio, e in piezas:
+            d.text((x, CINTA_ALTO / 2 + 1), t, font=f, fill=color, anchor="lm")
+            x += d.textlength(t, font=f)
+            if cambio:
+                # Triángulo: sube o baja frente al día anterior
+                a, b, m = x + 10, x + 32, CINTA_ALTO / 2
+                d.polygon([(a, m + 9), (b, m + 9), ((a + b) / 2, m - 11)] if cambio > 0 else
+                          [(a, m - 9), (b, m - 9), ((a + b) / 2, m + 11)], fill=(255, 196, 0))
+                x += 34
+            x += e
+        x = inicio + largo
+    d.rectangle([0, 0, img.width, 3], fill=ROJO)
+    img.save("cinta.png")
+    w = int(d.textlength("HOY", font=fm)) + 56
+    fijo = Image.new("RGBA", (w + 22, CINTA_ALTO), (0, 0, 0, 0))
+    df = ImageDraw.Draw(fijo)
+    df.polygon([(0, 0), (w + 22, 0), (w, CINTA_ALTO), (0, CINTA_ALTO)], fill=(*ROJO, 255))
+    df.text((28, CINTA_ALTO / 2 + 1), "HOY", font=fm, fill=BLANCO, anchor="lm")
+    fijo.save("cinta_fijo.png")
+    return largo
+
+
+def poner_cinta(toma, desde, cuadros, largo):
+    # Pone la cinta corriendo abajo. "desde" es el segundo de la noticia, para que no salte entre tomas
+    salida = toma.replace(".mp4", "_cinta.mp4")
+    y = ALTO - CINTA_ALTO
+    try:
+        # Entra desde la mitad de la pantalla, para que se alcance a leer el dólar, y después da vueltas sin cortes
+        va = f"(n/{FPS}+{desde:.4f})*{CINTA_PASO}"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", toma, "-loop", "1", "-framerate", str(FPS), "-i", "cinta.png",
+                        "-loop", "1", "-framerate", str(FPS), "-i", "cinta_fijo.png", "-filter_complex",
+                        f"[0:v][1:v]overlay=x='900-if(lt({va}\\,{largo})\\,{va}\\,{largo}+mod({va}\\,{largo}))':y={y}[a];"
+                        f"[a][2:v]overlay=0:{y},format=yuv420p[v]", "-map", "[v]", "-an", "-frames:v", str(cuadros), "-r", str(FPS),
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", salida], check=True, timeout=240)
+        if video_sirve(salida):
+            os.replace(salida, toma)
+    except Exception as error:
+        print("Sigo sin la cinta en", toma, type(error).__name__, str(error)[:100])
+    return toma
+
+
 # ---------------- CLIPS VERTICALES (TikTok, Reels, Shorts) ----------------
 VENTANA = (1080, 900, 510)   # centrada: 510 de azul arriba y 510 abajo; ancho, alto y altura a la que va la imagen
 
@@ -2540,8 +2712,8 @@ def marco_vertical(titulo, seccion, fecha, nombre):
     if w > 940:
         ff = f("titular", int(42 * 940 / w))
         w = d.textlength(fecha.upper(), font=ff)
-    d.rectangle([540 - w / 2 - 26, 1640, 540 - w / 2 - 16, 1692], fill=ROJO)
-    d.text((540 - w / 2, 1666), fecha.upper(), font=ff, fill=BLANCO, anchor="lm")
+    d.rectangle([540 - w / 2 - 26, 1614, 540 - w / 2 - 16, 1666], fill=ROJO)
+    d.text((540 - w / 2, 1640), fecha.upper(), font=ff, fill=BLANCO, anchor="lm")
     img.save(nombre)
 
 
@@ -2598,7 +2770,32 @@ def subtitulos(texto, antes, inicio, largo, segundo, nombre):
         archivo.write("\n".join(lineas) + "\n")
 
 
-def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fecha):
+CINTA_CLIP = (1720, 68, 130)     # altura a la que va, alto y puntos por segundo
+
+
+def crear_cinta_clip(partes):
+    # La frase positiva del día, corriendo abajo en todos los clips. Devuelve el largo de una vuelta
+    p = next((x for x in partes if x.get("palabra")), None)
+    if not p:
+        return 0
+    f = ImageFont.truetype(ruta_fuente("titular"), 36)
+    d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    piezas = [("LA PALABRA DEL DÍA: ", (22, 52, 112), 0), (p["palabra"].upper(), ROJO, 26), ("•", ROJO, 26),
+              (p["frase"].rstrip("."), (22, 52, 112), 26), ("•", ROJO, 26)]
+    largo = int(sum(d.textlength(t, font=f) + e for t, _, e in piezas))
+    vueltas = 2 + math.ceil(1080 / largo)
+    img = Image.new("RGB", (largo * vueltas, CINTA_CLIP[1]), BLANCO)
+    d = ImageDraw.Draw(img)
+    for v in range(vueltas):
+        x = v * largo
+        for t, color, e in piezas:
+            d.text((x, CINTA_CLIP[1] / 2), t, font=f, fill=color, anchor="lm")
+            x += d.textlength(t, font=f) + e
+    img.save("cinta_clip.png")
+    return largo
+
+
+def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fecha, cinta=0):
     ancho, alto, arriba = VENTANA
     piezas = []
     for k, t in enumerate(registro):
@@ -2628,9 +2825,13 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
     subtitulos(parte["texto"], antes, inicio, largo, segundo, f"sub_{indice:02d}.ass")
     nombre = "-".join(palabras_de(parte["titulo"]))[:50]
     salida = f"clips/{indice:02d}_{nombre}.mp4"
+    entrada_cinta, pone_cinta = [], "[q]null[c];"
+    if cinta:
+        entrada_cinta = ["-loop", "1", "-framerate", str(FPS), "-i", "cinta_clip.png"]
+        pone_cinta = f"[q][3:v]overlay=x='-mod(n/{FPS}*{CINTA_CLIP[2]}\\,{cinta})':y={CINTA_CLIP[0]}:shortest=1[c];"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", f"v_{indice:02d}.txt",
-                    "-loop", "1", "-framerate", str(FPS), "-i", f"marco_{indice:02d}.png", "-i", voz, "-filter_complex",
-                    f"[0:v]pad=1080:1920:0:{arriba}[p];[p][1:v]overlay=0:0:shortest=1,ass=sub_{indice:02d}.ass,format=yuv420p[v];"
+                    "-loop", "1", "-framerate", str(FPS), "-i", f"marco_{indice:02d}.png", "-i", voz] + entrada_cinta + ["-filter_complex",
+                    f"[0:v]pad=1080:1920:0:{arriba}[p];[p][1:v]overlay=0:0:shortest=1[q];{pone_cinta}[c]ass=sub_{indice:02d}.ass,format=yuv420p[v];"
                     f"[2:a]apad=pad_dur=0.4[a]", "-map", "[v]", "-map", "[a]", "-t", f"{largo + 0.3:.2f}",
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "aac", "-b:a", "160k",
                     "-movflags", "+faststart", salida], check=True, timeout=600)
@@ -2640,6 +2841,7 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
 def hacer_clips(partes, registros, voces, cortes, segundo, fecha):
     os.makedirs("clips", exist_ok=True)
     antes, tareas = 0, []
+    cinta = crear_cinta_clip(partes)
     for indice, parte in enumerate(partes):
         if indice in registros:
             tareas.append((indice, parte, antes))
@@ -2655,7 +2857,7 @@ def hacer_clips(partes, registros, voces, cortes, segundo, fecha):
                 texto = corte
                 largo = max(5, segundo(antes + len(palabras_de(corte))) - cortes[indice])
             hacer_clip(indice, {**parte, "texto": texto}, registros[indice], voces[indice][0], antes,
-                       cortes[indice], largo, segundo, fecha)
+                       cortes[indice], largo, segundo, fecha, cinta)
             return 1
         except Exception as error:
             print("No pude hacer el clip vertical de", parte["titulo"], type(error).__name__, str(error)[:200])
@@ -2792,7 +2994,7 @@ def guardar_lista(partes, fecha):
             fuentes = json.load(archivo)
     lineas = [f"BÚHO NOTICIAS - {fecha}", "", "ANUNCIO PARA COPIAR:", "", "Hoy en Búho Noticias:"]
     lineas += ["• " + p["titulo"] for p in partes[1:]] + ["", "", "PARA REVISAR ANTES DE PUBLICAR (noticia y de dónde salió):"]
-    for n, p in enumerate(partes[1:], 1):
+    for n, p in enumerate([x for x in partes[1:] if not x.get("palabra")], 1):
         de = next((f for f in fuentes if f.get("inicio") and p["texto"].startswith(f["inicio"][:50])), None)
         lineas += ["", f"{n}. {p['titulo']}", "   " + p["texto"]]
         lineas.append(f"   FUENTE: {de['medio']} - {de['titulo']}\n   {de['enlace']}" if de
@@ -2815,6 +3017,9 @@ def guardar_descripcion(partes, fecha):
         lineas += ["", "Fuentes de las noticias:"] + list(dict.fromkeys(f"- {f['medio']}: {f['enlace']}" for f in fuentes))
     lineas += ["", "Voz creada con inteligencia artificial. Las imágenes son de archivo o ilustrativas.",
                "Imágenes: Pixabay, Pexels, Wikimedia Commons y Openverse."]
+    if any(seccion_de(p) == "economia" for p in partes):
+        lineas.append("Valores de la cinta: TRM de la Superintendencia Financiera de Colombia (datos.gov.co); "
+                      "otras monedas, calculadas con tasas del Banco Central Europeo (frankfurter.dev).")
     if mapas_hechos:
         lineas.append("Mapas: © colaboradores de OpenStreetMap (openstreetmap.org/copyright)")
     if creditos:
@@ -2827,8 +3032,8 @@ def guardar_descripcion(partes, fecha):
                "#Noticias #Colombia #BuhoNoticias"]
     lineas += ["", "", "===== TEXTO PARA CADA CLIP VERTICAL (TikTok, Reels, Shorts, Facebook) ====="]
     etiquetas = {"nacional": "#Colombia", "internacional": "#Mundo", "deportes_nacional": "#FutbolColombiano",
-                 "deportes_internacional": "#Futbol", "salud": "#Salud", "tecnologia": "#Tecnologia",
-                 "farandula": "#Farandula"}
+                 "deportes_internacional": "#Futbol", "economia": "#Economia", "salud": "#Salud", "ciencia": "#Ciencia", "tecnologia": "#Tecnologia",
+                 "palabra": "#PalabraDelDia"}
     for n, p in enumerate(partes[1:], 1):
         primera = re.split(r"(?<=[.!?])\s+", p["texto"])[0]
         lineas += ["", f"--- Clip {n:02d} ---", p["titulo"], primera,
@@ -2945,13 +3150,14 @@ def principal():
     materiales = {}
     for indice, parte in enumerate(partes):
         if indice > 0 or ultima == 0:
-            materiales[indice] = material_de_parte(parte, voces[indice][1])
+            materiales[indice] = [] if parte.get("palabra") else material_de_parte(parte, voces[indice][1])
     registros = {}
     for indice, parte in enumerate(partes):
         if indice > 0:
             imagen = f"cortinilla_{indice:02d}.png"
             seccion = seccion_de(parte)
-            cortinilla(parte["titulo"], fecha, imagen, seccion)
+            cortinilla(parte.get("palabra") or parte["titulo"], fecha, imagen, seccion,
+                       "NOTICIA CENTRAL" if parte.get("central") else "")
             inicio = round(tiempo * FPS)
             tiempo += duracion_transicion
             cuadros = max(1, round(tiempo * FPS) - inicio)
@@ -2984,7 +3190,13 @@ def principal():
         nuevas = len({(c["tipo"], c["id"]) for c in aprobados if (c["tipo"], c["id"]) not in usados})
         nuevas += (len(parte["lugar"].split(",")) > 1) + len(parte["banderas"])
         cantidad = max(1, min(round(largo / SEGUNDOS_POR_TOMA), max(nuevas, math.ceil(largo / 8))))
+        if parte.get("palabra"):
+            cantidad = 1
         frases_usadas = set()
+        largo_cinta, comienzo_nota = 0, tiempo
+        if seccion_de(parte) == "economia":
+            largo_cinta = crear_cinta(valores_del_dia(), [p["titulo"] for p in partes[1:] if p is not parte and not p.get("palabra")
+                                                            and p["seccion"] != "despedida"])
         antes = sum(len(palabras_de(p["texto"])) for p in partes[:indice])
         plan = planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, cortes[indice], largo)
         planeadas = {id(c) for c in plan.values() if isinstance(c, dict)}
@@ -2993,7 +3205,9 @@ def principal():
             tiempo += largo / cantidad
             cuadros = max(1, round(tiempo * FPS) - inicio)
             tipo, archivo, capa_toma, credito = "foto", None, capa, ""
-            if isinstance(plan.get(k), str):
+            if parte.get("palabra"):
+                archivo = tarjeta_palabra(parte["palabra"], parte["frase"], "palabra.jpg")
+            elif isinstance(plan.get(k), str):
                 archivo = plan[k]
             elif k in plan:
                 archivo = bajar(numero, plan[k])
@@ -3027,6 +3241,8 @@ def principal():
             tomas.append(hacer_toma(numero, tipo, archivo, cuadros, capa_toma,
                                     entra_suave=(k == 0 and indice > 0),
                                     sale_suave=(k == cantidad - 1 and indice < ultima)))
+            if largo_cinta:
+                poner_cinta(tomas[-1], inicio / FPS - comienzo_nota, cuadros, largo_cinta)
             numero += 1
     with open("lista.txt", "w") as lista:
         for toma in tomas:

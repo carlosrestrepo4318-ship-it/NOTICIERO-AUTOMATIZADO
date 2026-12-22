@@ -22,16 +22,17 @@ NACIONALES = busqueda(["redmas.com.co", "eltiempo.com", "elespectador.com", "las
 INTERNACIONALES = busqueda(["bbc.com/mundo", "dw.com/es", "france24.com/es", "efe.com"])
 DEPORTES_COLOMBIA = TEMA + "SPORTS?" + COLOMBIA[1:]
 DEPORTES_MUNDO = TEMA + "SPORTS?" + MUNDO[1:]
+ECONOMIA = TEMA + "BUSINESS?" + COLOMBIA[1:]
 SALUD = TEMA + "HEALTH?" + COLOMBIA[1:]
 TECNOLOGIA = TEMA + "TECHNOLOGY?" + COLOMBIA[1:]
-FARANDULA = TEMA + "ENTERTAINMENT?" + COLOMBIA[1:]
+CIENCIA = TEMA + "SCIENCE?" + COLOMBIA[1:]
 
 # Solo noticias publicadas en las ultimas 24 horas
 LIMITE = time.time() - 24 * 3600
 
-def es_reciente(entrada):
+def es_reciente(entrada, dias=1):
     fecha = entrada.get("published_parsed") or entrada.get("updated_parsed")
-    return bool(fecha) and calendar.timegm(fecha) >= LIMITE
+    return bool(fecha) and calendar.timegm(fecha) >= LIMITE - (dias - 1) * 24 * 3600
 
 # Lo ideal son noticias de máximo 6 horas; el tope es 12. Las de 12 a 24 horas solo entran
 # si son de mucho despliegue (salen en varias partes) o si no hay nada más de ese tema
@@ -52,12 +53,13 @@ def titulares(url, cantidad):
 
 lista_nacional = titulares(NACIONALES, 6)
 lista_internacional = titulares(INTERNACIONALES, 4)
+lista_economia = titulares(ECONOMIA, 3)
 lista_dep_nacional = titulares(DEPORTES_COLOMBIA, 2)
 lista_dep_internacional = titulares(DEPORTES_MUNDO, 2)
 lista_otros = "\n".join([
     titulares(SALUD, 3),
+    titulares(CIENCIA, 3),
     titulares(TECNOLOGIA, 3),
-    titulares(FARANDULA, 3),
 ])
 
 # ---------- Contexto: además del titular se lee de qué trata cada noticia ----------
@@ -77,9 +79,7 @@ FUENTES = [
                         ("W Radio", arc("wradio.com.co", "noticias/nacional")),
                         ("El País de Cali", arc("elpais.com.co", "colombia")),
                         ("El Heraldo", arc("elheraldo.co", "colombia")),
-                        ("La República", "https://www.larepublica.co/rss"),
-                        ("El Tiempo", ELTIEMPO + "politica.xml"), ("El Tiempo", ELTIEMPO + "justicia.xml"),
-                        ("El Tiempo", ELTIEMPO + "economia.xml")]),
+                        ("El Tiempo", ELTIEMPO + "politica.xml"), ("El Tiempo", ELTIEMPO + "justicia.xml")]),
     ("INTERNACIONALES", 11, [("BBC Mundo", "https://feeds.bbci.co.uk/mundo/rss.xml"),
                              ("DW", "https://rss.dw.com/xml/rss-sp-all"),
                              ("Noticias ONU", "https://news.un.org/feed/subscribe/es/news/all/rss.xml"),
@@ -88,6 +88,10 @@ FUENTES = [
                              ("El País", "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/"
                                          "internacional/portada"),
                              ("El Tiempo", ELTIEMPO + "mundo.xml")]),
+    ("ECONOMÍA", 5, [("La República", "https://www.larepublica.co/rss"), ("El Tiempo", ELTIEMPO + "economia.xml"),
+                     ("Portafolio", "https://www.portafolio.co/rss/economia.xml"),
+                     ("Semana", arc("semana.com", "economia")), ("Infobae", arc("infobae.com", "economia")),
+                     ("El Espectador", arc("elespectador.com", "economia"))]),
     ("DEPORTES (nacional e internacional)", 14, [("El Tiempo", ELTIEMPO + "deportes.xml"),
                                                  ("AS Colombia", "https://colombia.as.com/rss/tags/ultimas_noticias.xml"),
                                                  ("Marca", "https://e00-marca.uecdn.es/rss/futbol/futbol-internacional.xml"),
@@ -96,13 +100,14 @@ FUENTES = [
                                                  ("El Espectador", arc("elespectador.com", "deportes")),
                                                  ("Caracol Radio", "https://caracol.com.co/arc/outboundfeeds/rss/"
                                                                    "category/deportes/?outputType=xml")]),
-    ("SALUD", 4, [("Infobae", arc("infobae.com", "salud")), ("Semana", arc("semana.com", "salud")),
+    ("MEDICINA Y SALUD", 5, [("Infobae", arc("infobae.com", "salud")), ("Semana", arc("semana.com", "salud")),
                   ("El Espectador", arc("elespectador.com", "salud")), ("El Tiempo", ELTIEMPO + "salud.xml")]),
+    ("CIENCIA", 5, [("El Tiempo", ELTIEMPO + "vida_ciencia.xml"),
+                    ("Infobae", arc("infobae.com", "america/ciencia-america")),
+                    ("Semana", arc("semana.com", "ciencia")), ("El Espectador", arc("elespectador.com", "ciencia")),
+                    ("DW", "https://rss.dw.com/xml/rss-sp-cyt")]),
     ("TECNOLOGÍA", 4, [("Xataka", "https://www.xataka.com/index.xml"), ("Hipertextual", "https://hipertextual.com/feed"),
                        ("Infobae", arc("infobae.com", "tecno")), ("El Tiempo", ELTIEMPO + "tecnosfera.xml")]),
-    ("FARÁNDULA", 4, [("Infobae", arc("infobae.com", "entretenimiento")), ("Semana", arc("semana.com", "gente")),
-                      ("El Espectador", arc("elespectador.com", "entretenimiento")),
-                      ("El Tiempo", ELTIEMPO + "cultura.xml")]),
 ]
 
 
@@ -146,17 +151,20 @@ def mucho_despliegue(entrada, todos):
     return sum(len(propias & palabras_clave(t)) >= 3 for t in todos if t != entrada.title) >= 2
 
 
-MINIMO = {"NACIONALES": 6, "INTERNACIONALES": 5, "DEPORTES (nacional e internacional)": 7}
+MINIMO = {"NACIONALES": 6, "INTERNACIONALES": 5, "DEPORTES (nacional e internacional)": 7,
+          "CIENCIA": 4}
 
 
 def noticias_con_contexto():
     secciones = []
     todos = set(re.sub(r"^- \(hace \d+ h\) ", "", t) for t in "\n".join(
-        [lista_nacional, lista_internacional, lista_dep_nacional, lista_dep_internacional, lista_otros]).split("\n"))
+        [lista_nacional, lista_internacional, lista_economia, lista_dep_nacional, lista_dep_internacional, lista_otros]).split("\n"))
     for nombre, cantidad, fuentes in FUENTES:
         listas = []
         for medio, direccion in fuentes:
-            entradas = [e for e in leer_fuente(direccion) if es_reciente(e) and e.get("title")]
+            # Los descubrimientos no salen todos los días: en ciencia se aceptan noticias de hasta 4 días
+            entradas = [e for e in leer_fuente(direccion)
+                        if es_reciente(e, 4 if nombre == "CIENCIA" else 1) and e.get("title")]
             print(f"{nombre}: {len(entradas)} noticias de hoy en {direccion}")
             listas.append([(medio, e) for e in entradas])
             todos.update(e.title for e in entradas)
@@ -221,14 +229,14 @@ DESPEDIDA = "Gracias por acompañarnos. Esto fue todo por hoy. Hasta mañana."
 def hacer_prompt(letras):
     return f"""Eres el director de noticias de Búho Noticias, un noticiero colombiano serio. Decides qué
 va, en qué orden se cuenta cada cosa y cómo se mantiene pendiente a la audiencia hasta el final.
-Con el material de abajo escribe un guion para leer en voz alta de unos 6 a 7 minutos (entre 820 y 950 palabras), en español.
+Con el material de abajo escribe un guion para leer en voz alta de unos 6 a 7 minutos (entre 880 y 1020 palabras), en español.
 Hoy es {fecha_hoy}.
 
 COMIENZO: el primer párrafo es el saludo con los titulares, y empieza exactamente con
 "{saludo}. Bienvenidos a Búho Noticias. Hoy es {fecha_hoy}. Estos son los titulares."
 Sigue de inmediato con 3 titulares, cada uno en una sola frase de máximo 12 palabras terminada en
 punto, con el dato más fuerte, para que den ganas de quedarse. Esos 3 titulares son de noticias que
-se cuentan después. El párrafo termina con el tercer titular. No cuentes ni adelantes ninguna
+se cuentan después: el primer titular es SIEMPRE el de la noticia central. El párrafo termina con el tercer titular. No cuentes ni adelantes ninguna
 noticia antes de los titulares. No uses ningún otro saludo ni digas otra parte del día distinta.
 
 CÓMO SE CUENTA CADA NOTICIA:
@@ -243,20 +251,27 @@ CÓMO SE CUENTA CADA NOTICIA:
 
 QUÉ TAN RECIENTES: junto a cada noticia dice hace cuántas horas salió. Prefiere las de 6 horas o
 menos, siempre que sean importantes. Usa hasta de 12 horas. Una de más de 12 horas solo va si es de
-mucho despliegue o si no hay otra de ese tema, y entonces cuenta lo último que se sabe. Entre una
+mucho despliegue o si no hay otra de ese tema (la de ciencia puede ser de hace unos días), y entonces cuenta lo último que se sabe. Entre una
 muy nueva pero menor y una importante de pocas horas más, gana la importante.
 No digas en el guion hace cuántas horas salió la noticia.
 
-NOTICIAS: son 13 en total, ni una menos ni una más, y bien contadas. Escoge las más importantes
+NOTICIAS: son 14 en total, ni una menos ni una más, y bien contadas. Escoge las más importantes
 en cada tema, exactamente en este orden:
-1 a 3: tres nacionales (de Colombia).
-4 a 6: tres internacionales.
-7 y 8: dos de fútbol nacional (equipos, liga, selección o jugadores colombianos). Solo si no hay
+Primero escoge 3 nacionales (de Colombia) y 3 internacionales, y compáralas entre sí. De esas 6:
+- LA MÁS IMPORTANTE DE TODAS es la NOTICIA CENTRAL y va de SEXTA, en el centro del noticiero, para que la gente se
+  quede. Importante es lo que afecta a más gente o cambia más las cosas, no lo más escandaloso.
+- LA SEGUNDA MÁS IMPORTANTE va de PRIMERA.
+- Las otras cuatro van de segunda a quinta: primero las nacionales y después las internacionales.
+La noticia central puede tener hasta 85 palabras. No digas que es la más importante ni que es la central.
+7: una económica, de las que le tocan el bolsillo a la gente en Colombia (dólar, precios, salario, empleo,
+impuestos, tasas, combustibles, empresas). Que no repita ninguna de las nacionales. Las cifras, solo las del material.
+8 y 9: dos de fútbol nacional (equipos, liga, selección o jugadores colombianos). Solo si no hay
 dos de fútbol, una puede ser de otro deporte colombiano importante.
-9 y 10: dos de fútbol internacional.
-11: una de salud.
-12: una de tecnología.
-13: una de farándula (artistas, música, cine, televisión o cultura).
+10 y 11: dos de fútbol internacional.
+12: una de medicina o salud.
+13: una de ciencia (descubrimientos, espacio, naturaleza, investigación).
+14: una de tecnología.
+Nada de farándula, espectáculos ni entretenimiento.
 Una noticia que sale en varios medios suele ser más importante.
 Cada noticia va en su propio párrafo, de 3 a 4 frases cortas: entre 55 y 65 palabras, y nunca más
 de 75. Corta pero explicada: qué pasó y dónde, por qué pasó o qué venía de antes, y a quién afecta
@@ -290,13 +305,16 @@ Noticias nacionales:
 Noticias internacionales:
 {lista_internacional}
 
+Economía:
+{lista_economia}
+
 Deportes nacionales:
 {lista_dep_nacional}
 
 Deportes internacionales:
 {lista_dep_internacional}
 
-Otros temas (salud, tecnología y farándula):
+Otros temas (salud, ciencia y tecnología):
 {lista_otros}"""
 
 
@@ -309,7 +327,7 @@ guion = None
 incompleto = ""
 modelos = [modelo, "gemini-flash-lite-latest", modelo, "gemini-pro-latest", "gemini-flash-lite-latest", modelo]
 sin_cupo = set()
-cortos, completo = 0, ""      # guiones completos pero con menos de 13 noticias
+cortos, completo = 0, ""      # guiones completos pero con menos de 14 noticias
 for intento, este_modelo in enumerate(modelos, 1):
     if este_modelo in sin_cupo:
         continue
@@ -327,12 +345,12 @@ for intento, este_modelo in enumerate(modelos, 1):
             texto = respuesta.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
             parrafos = len([p for p in texto.split("\n") if p.strip()])
             if "Hasta mañana" in texto[-200:]:
-                # Saludo + 13 noticias + despedida = 15 párrafos
-                if parrafos >= 15 or cortos >= 2:
+                # Saludo + 14 noticias + despedida = 16 párrafos
+                if parrafos >= 16 or cortos >= 2:
                     guion = texto
                     break
                 cortos += 1
-                print(f"Intento {intento}: llegaron {parrafos - 2} noticias y son 13, pruebo otra vez")
+                print(f"Intento {intento}: llegaron {parrafos - 2} noticias y son 14, pruebo otra vez")
                 if len(texto) > len(completo):
                     completo = texto
                 time.sleep(10)
@@ -381,6 +399,74 @@ if guion is None and incompleto:
     guion = incompleto.rstrip() + "\n\n" + DESPEDIDA
 if guion is None:
     raise SystemExit("Gemini no pudo escribir el guion: está saturado. Intentar más tarde.")
+
+# ---------- La palabra del día: siempre constructiva; cambia cada día y tarda dos meses en repetirse ----------
+PALABRAS = """gratitud: Agradecer lo pequeño hace grande cualquier día
+esperanza: Siempre hay una puerta que todavía no hemos tocado
+paciencia: Lo que se cuida con calma crece con fuerza
+valentía: Ser valiente es dar el paso aunque tiemblen las piernas
+bondad: Un gesto amable puede cambiarle el día a alguien
+perseverancia: El que sigue caminando, aunque sea despacio, llega
+respeto: Tratar bien a los demás también habla bien de nosotros
+confianza: Cree en lo que sabes hacer y empieza hoy
+unión: Juntos cargamos mejor lo que a solas pesa
+alegría: Una sonrisa compartida vale por dos
+honestidad: Decir la verdad deja dormir tranquilo
+generosidad: Lo que se da de corazón siempre regresa
+humildad: Quien reconoce que puede aprender ya va adelante
+disciplina: Un poco cada día logra más que mucho una sola vez
+perdón: Soltar un rencor es quitarse un peso de la espalda
+solidaridad: Hoy podemos ser la ayuda que otro está esperando
+fe: Confiar también es una forma de avanzar
+serenidad: Respira hondo: con calma se piensa mejor
+responsabilidad: Cumplir la palabra abre caminos
+empatía: Ponerse en el lugar del otro acerca los corazones
+creatividad: Todo problema guarda una idea nueva
+optimismo: Hoy es una buena oportunidad para empezar de nuevo
+familia: El mejor regalo para los que amamos es nuestro tiempo
+amistad: Llama hoy a ese amigo que hace días no saludas
+servicio: Ayudar a otro también nos hace bien
+esfuerzo: Cada paso de hoy construye el mañana
+paz: La paz empieza por la manera en que hablamos en casa
+sabiduría: Escuchar enseña más que tener siempre la razón
+compromiso: Lo que se empieza con ganas se termina con orgullo
+tolerancia: Pensar distinto no nos hace enemigos
+amor: Lo que se hace con amor se nota
+determinación: Decidirse es la mitad del camino
+equilibrio: Trabajar es importante, y descansar también
+superación: Compárate solo con quien eras ayer
+lealtad: Estar en las buenas y en las malas vale oro
+curiosidad: Aprender algo nuevo mantiene joven la mente
+sencillez: Las cosas más valiosas casi nunca son cosas
+justicia: Hacer lo correcto vale, aunque nadie esté mirando
+entusiasmo: Ponle ganas a lo que haces y se contagia
+fortaleza: Ya superaste días difíciles; también podrás con este
+comprensión: Antes de juzgar, preguntemos
+gentileza: Un por favor y un gracias mejoran cualquier lugar
+constancia: Gota a gota también se llena el vaso
+libertad: Cada día podemos escoger cómo responder
+dignidad: Todo trabajo honrado merece respeto
+cuidado: Cuidarte también es cuidar a los que te quieren
+diálogo: Conversando se arregla lo que gritando se daña
+iniciativa: No esperes el momento perfecto: comienza con lo que tienes
+renovación: Cada amanecer trae una página en blanco
+armonía: Ordenar la casa y las ideas trae tranquilidad
+prudencia: Pensar antes de hablar evita muchas heridas
+voluntad: Querer hacerlo es el primer paso para lograrlo
+aprendizaje: Un error bien aprendido se vuelve experiencia
+ternura: Un abrazo a tiempo cura más de lo que parece
+propósito: Quien sabe para qué se levanta, se levanta con más fuerza
+colaboración: Cuando todos ponen un poco, alcanza para todos
+gozo: Celebra también los logros pequeños
+templanza: La calma en la tormenta también es fuerza
+ánimo: Vas mejor de lo que crees, sigue adelante
+hogar: Donde hay cariño siempre hay un lugar para volver"""
+lista_palabras = [x.split(": ", 1) for x in PALABRAS.split("\n")]
+palabra, frase = lista_palabras[ahora.toordinal() % len(lista_palabras)]
+lineas_guion = [x.strip() for x in guion.split("\n") if x.strip()]
+if len(lineas_guion) > 2:
+    lineas_guion.insert(len(lineas_guion) - 1, f"La palabra del día es {palabra}. {frase}.")
+    guion = "\n\n".join(lineas_guion)
 
 with open("guion.txt", "w", encoding="utf-8") as f:
     f.write(guion)
