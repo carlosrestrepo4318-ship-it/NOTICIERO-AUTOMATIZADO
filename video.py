@@ -283,6 +283,7 @@ titular; no una persona, ni un lugar, ni una institución. Mismo formato de una 
 abaten a una osa polar, {"palabra": "osa", "ver": "polar bear with cub on snow", "archivo": "Ursus maritimus", "stock": "polar bear",
 "tipo": "animal"} (la especie EXACTA y de esa región, con su nombre científico en "archivo": polar no es pardo); si regulan los microchips, {"palabra": "microchips", "ver": "close-up of a computer microchip on a circuit board",
 "archivo": "microprocesador", "stock": "microchip", "tipo": "objeto"}. Si la noticia no trata de un animal ni de un objeto, {}.
+"equipos": solo en deportes: la lista de TODOS los equipos o selecciones que nombra, tal como están escritos ("Chelsea", "Aston Villa"). Si no, [].
 "escenas": de 5 a 8 cosas que nombra el párrafo y se pueden mostrar, en el orden en que se dicen, SIN las personas de
 la lista anterior: comunidades, grupos armados, ejército, instituciones, edificios, ciudades, carreteras, estadios,
 equipos y sus hinchas, selecciones, empresas, industrias, productos, vehículos, objetos, temas. Cada una es
@@ -519,6 +520,180 @@ def escena_protagonista(titulo, texto, p, escenas):
     return ([prota] + [e for e in escenas if sin_tildes(str(e.get("palabra") or "")) != palabra])[:8], True
 
 
+# Equipos: (cómo se dice en la noticia, cómo se busca en Wikimedia, lo que tiene que decir el nombre de la foto)
+EQUIPOS = [(a, b, d) for a, b, d in (x.split("|") for x in """atletico nacional|Atlético Nacional|atletico nacional
+millonarios|Millonarios Fútbol Club|millonarios
+america de cali|América de Cali|america de cali
+deportivo cali|Deportivo Cali|deportivo cali
+santa fe|Independiente Santa Fe|independiente santa fe;santa fe fc;santa fe v;v santa fe
+junior|Junior de Barranquilla|junior de barranquilla;atletico junior;junior fc
+independiente medellin,dim|Deportivo Independiente Medellín|independiente medellin
+once caldas|Once Caldas|once caldas
+deportes tolima|Deportes Tolima|tolima
+deportivo pereira|Deportivo Pereira|deportivo pereira
+bucaramanga|Atlético Bucaramanga|atletico bucaramanga
+deportivo pasto|Deportivo Pasto|deportivo pasto
+real madrid|Real Madrid CF|real madrid
+barcelona,barca,azulgrana|FC Barcelona|fc barcelona;barcelona fc;barca
+atletico de madrid|Atlético de Madrid|atletico de madrid;atletico madrid
+athletic|Athletic Bilbao|athletic
+betis|Real Betis|betis
+sevilla|Sevilla FC|sevilla fc
+valencia|Valencia CF|valencia cf
+chelsea|Chelsea F.C.|chelsea
+aston villa|Aston Villa F.C.|aston villa
+manchester city|Manchester City F.C.|manchester city;man city
+manchester united|Manchester United F.C.|manchester united;man united
+liverpool|Liverpool F.C.|liverpool fc;liverpool f c;liverpool v;v liverpool;vs liverpool
+arsenal|Arsenal F.C.|arsenal
+tottenham|Tottenham Hotspur F.C.|tottenham
+newcastle|Newcastle United F.C.|newcastle united
+bayern|FC Bayern München|bayern munchen;bayern munich;fc bayern
+borussia dortmund|Borussia Dortmund|dortmund
+bayer leverkusen|Bayer 04 Leverkusen|leverkusen
+juventus|Juventus F.C.|juventus
+inter de milan,inter milan|Inter Milan|inter milan;fc inter;internazionale
+milan|AC Milan|ac milan
+napoli,napoles|SSC Napoli|napoli
+roma|AS Roma|as roma
+paris saint germain,psg|Paris Saint-Germain F.C.|paris saint germain;psg
+benfica|S.L. Benfica|benfica
+porto|FC Porto|fc porto
+ajax|AFC Ajax|ajax
+boca juniors|Boca Juniors|boca juniors
+river plate|River Plate|river plate
+racing|Racing Club de Avellaneda|racing club
+independiente|Club Atlético Independiente|atletico independiente
+flamengo|CR Flamengo|flamengo
+palmeiras|SE Palmeiras|palmeiras
+corinthians|Corinthians|corinthians
+inter miami|Inter Miami CF|inter miami
+galatasaray|Galatasaray S.K.|galatasaray
+liga premier,premier league|Premier League football|premier league
+laliga,liga espanola,liga de espana|La Liga football|la liga;laliga
+champions league,liga de campeones|UEFA Champions League|champions league
+copa libertadores,libertadores|Copa Libertadores|libertadores
+copa sudamericana,sudamericana|Copa Sudamericana|sudamericana
+liga betplay,liga colombiana,futbol colombiano|Categoría Primera A fútbol|betplay;primera a;liga aguila;liga postobon
+serie a|Serie A football|serie a
+bundesliga|Bundesliga football|bundesliga
+mundial,copa del mundo|FIFA World Cup|world cup""".split("\n"))]
+SELECCIONES = {"colombia": "Colombia", "argentina": "Argentina", "brasil": "Brazil", "espana": "Spain", "francia": "France", "inglaterra": "England",
+               "alemania": "Germany", "italia": "Italy", "portugal": "Portugal", "uruguay": "Uruguay", "ecuador": "Ecuador", "peru": "Peru",
+               "chile": "Chile", "paraguay": "Paraguay", "bolivia": "Bolivia", "venezuela": "Venezuela", "mexico": "Mexico", "marruecos": "Morocco",
+               "paises bajos": "Netherlands", "belgica": "Belgium", "croacia": "Croatia", "japon": "Japan", "estados unidos": "United States"}
+LIGAS = {"Premier League football", "La Liga football", "UEFA Champions League", "Copa Libertadores", "Copa Sudamericana", "Categoría Primera A fútbol",
+         "Serie A football", "Bundesliga football", "FIFA World Cup"}
+# Si el nombre del equipo es una sola palabra ("Chelsea", "Valencia"), la foto tiene que decir además que es de fútbol
+DE_FUTBOL = (r"\b(?:fc|cf|sc|ac|f c|football|futbol|soccer|vs?|versus|match|game|players?|jugador\w*|training|entrenamiento|fans?|supporters?|hinchas?|hinchada|"
+             r"stadium|estadio|league|liga|cup|copa|partido|squad|team|equipo|lineup|goal|gol|striker|midfielder|defender|goalkeeper)\b")
+
+
+def es_del_equipo(titulo, equipo):
+    return any(x in titulo and (" " in x or re.search(DE_FUTBOL, titulo.replace(x, " "))) for x in equipo["prueba"].split(";"))
+
+
+OTRA_CATEGORIA = r"\b(?:women|womens|woman|femenin[oa]|feminin[oa]?|ladies|frauen|girls|u ?\d\d|sub ?\d\d|under|youth|academy|juvenil|reserves|castilla|b team|futsal|basket\w*|baloncesto|logo|escudo|crest|badge|kit|map)\b"
+
+
+def equipos_de(texto, p):
+    # Los equipos y selecciones que nombra una noticia de deportes, en orden
+    limpio = " ".join(palabras_de(texto))
+    vistos, lista = [], []
+
+    def agregar(donde, dicho, buscar, prueba):
+        if buscar.lower() not in vistos and len(lista) < 5:
+            vistos.append(buscar.lower())
+            lista.append((donde, {"dicho": dicho, "buscar": buscar, "prueba": prueba}))
+    for dichos, buscar, prueba in EQUIPOS:
+        for dicho in dichos.split(","):
+            m = re.search(rf"\b{dicho}\b", limpio)
+            # "Milan" dentro de "Inter de Milán", o "Independiente" dentro de "Independiente Medellín", no cuentan aparte
+            if m and not any(re.search(rf"\b{o}\b", limpio) and dicho in o and dicho != o for d, _, _ in EQUIPOS for o in d.split(",")):
+                agregar(m.start(), dicho, buscar, prueba)
+                break
+    for m in re.finditer(r"\bseleccion(?: \w+)? (?:de |del )?(" + "|".join(SELECCIONES) + r")\b", limpio):
+        agregar(m.start(), m.group(1), SELECCIONES[m.group(1)] + " national football team",
+                f"{SELECCIONES[m.group(1)].lower()} national;seleccion {m.group(1)};seleccion de {m.group(1)};{SELECCIONES[m.group(1)].lower()} v;v {SELECCIONES[m.group(1)].lower()}")
+    # Los que no están en la lista: los que dijo la IA
+    for e in lista_de(p.get("equipos"), str)[:4]:
+        nombre = " ".join(palabras_de(e))
+        if len(nombre) > 3 and nombre in limpio and not any(nombre in x["dicho"] or x["dicho"] in nombre for _, x in lista):
+            agregar(limpio.index(nombre), nombre, e, nombre)
+    # Los equipos primero y la liga o el torneo después
+    return [x for _, x in sorted(lista, key=lambda y: (y[1]["buscar"] in LIGAS, y[0]))]
+
+
+def fotos_de_equipo(equipo, vistos, texto):
+    # Fotos y videos reales del equipo, recientes: en partido o entrenando. El nombre del archivo tiene que decir el equipo
+    lista = []
+    este = datetime.datetime.now().year
+    mujeres = re.search(r"femenin|mujeres", sin_tildes(texto))
+    for termino in [f"{equipo['buscar']} {este}", f"{equipo['buscar']} {este - 1}", f"{equipo['buscar']} players match", f"{equipo['buscar']} training",
+                    f"{equipo['buscar']} fans supporters", f"hinchas {equipo['buscar']}"]:
+        for tipo in ("wiki", "wikivideo"):
+            if tipo == "wikivideo" and "training" not in termino and "match" not in termino:
+                continue
+            for c in (candidatos_wiki_tema(termino) if tipo == "wiki" else candidatos_wiki_video(termino)):
+                nombre = " ".join(palabras_de(str(c["id"]).split(":", 1)[-1]))
+                anios = [int(x) for x in re.findall(r"(?<!\d)(19\d\d|20\d\d)", str(c["id"]))]
+                if (c["tipo"], c["id"]) in vistos or (c["tipo"], c["id"]) in usados or not es_del_equipo(nombre, equipo):
+                    continue
+                if (anios and max(anios) < este - 9) or (not mujeres and re.search(OTRA_CATEGORIA, nombre)):
+                    continue
+                vistos.add((c["tipo"], c["id"]))
+                lista.append((-(max(anios) if anios else este - 8), len(lista), {**c, "local": True}))
+    lista = [c for _, _, c in sorted(lista, key=lambda x: x[:2])]
+    # Primero los jugadores, y dos de la hinchada
+    hinchas = [c for c in lista if re.search(r"\b(?:fans?|supporters?|hinchas?|hinchada|aficion\w*|torcida|tifo|ultras|barra|crowd)\b", " ".join(palabras_de(str(c["id"]))))]
+    return [c for c in lista if c not in hinchas][:6] + hinchas[:2]
+
+
+def foto_de_jugador(nombre, equipos):
+    # Un jugador al que se nombra con una sola palabra ("Alysson"), o que no salió con su nombre solo: se busca con su equipo
+    claves = [w for w in palabras_de(nombre) if len(w) > 2]
+    for equipo in equipos:
+        for c in candidatos_wiki(f"{nombre} {equipo['buscar']}"):
+            titulo = " ".join(palabras_de(str(c["id"]).split(":", 1)[-1]))
+            completo = all(re.search(rf"\b{w}\b", titulo) for w in claves)
+            if completo and (len(claves) > 1 or any(x in titulo for x in equipo["prueba"].split(";"))) and "football" not in equipo["buscar"] and not re.search(OTRA_CATEGORIA, titulo):
+                return [{**c, "persona": nombre}]
+    return []
+
+
+COHETES = ((r"starship|super heavy", "SpaceX Starship rocket", "SpaceX Starship"), (r"falcon", "SpaceX Falcon 9 rocket", "SpaceX Falcon 9"),
+           (r"spacex", "SpaceX rocket launch", "SpaceX launch"), (r"artemis|\borion\b", "NASA SLS Artemis moon rocket", "Artemis Space Launch System"),
+           (r"blue origin|new glenn", "Blue Origin New Glenn rocket", "Blue Origin New Glenn"), (r"soyuz", "Soyuz rocket", "Soyuz rocket launch"),
+           (r"ariane", "Ariane 6 rocket", "Ariane 6 launch"), (r"larga marcha|long march", "Chinese Long March rocket", "Long March rocket launch"))
+TRANSBORDADOR = r"shuttle|transbordador|\bsts ?\d|\borbiter\b|discovery|atlantis|endeavour|challenger|columbia|enterprise"
+
+
+def escena_cohete(texto, escenas):
+    # El cohete del que se habla, con su nombre: así no sale otro
+    limpio = sin_tildes(texto)
+    m = next(((re.search(r, limpio), ver, archivo) for r, ver, archivo in COHETES if re.search(r, limpio)), None)
+    if not m or not re.search(r"cohete|lanz|propulsor|despeg|orbita|nave|mision|captur", limpio):
+        return escenas
+    otras = []
+    for e in escenas:
+        if re.search(r"rocket|booster|spacecraft|launch|shuttle", str(e["ver"]).lower()):
+            e = {**e, "archivo": m[2], "ver": e["ver"] if m[2].split()[-1].lower() in str(e["ver"]).lower() else m[1]}
+        otras.append(e)
+    dicha = texto[m[0].start():m[0].end()] if len(limpio) == len(texto) else m[0].group(0)
+    return ([{"palabra": dicha.split()[0], "ver": m[1] + " launching or landing", "archivo": m[2], "stock": m[2]}] + otras)[:8]
+
+
+def cohete_ajeno(c, ver, texto):
+    # El transbordador en una noticia de otro cohete, o una foto de banco que no dice cuál cohete es
+    if not re.search(r"rocket|booster|launch|spacecraft", ver.lower()) or re.search(r"missile", ver.lower()):
+        return False
+    limpio, escrito = sin_tildes(texto), " ".join(palabras_de(f"{c.get('tags', '')} {c['id']} {c.get('credito', '')}"))
+    if re.search(TRANSBORDADOR, escrito) and not re.search(r"transbordador", limpio):
+        return True
+    nombrado = [r for r, _, _ in COHETES if re.search(r, limpio)][:1]     # el más preciso: si dice Starship, no sirve un Falcon
+    return bool(nombrado) and not any(re.search(r, escrito) for r in nombrado)
+
+
 def lista_de(valor, tipo=dict):
     return [v for v in valor if isinstance(v, tipo)] if isinstance(valor, list) else []
 
@@ -528,6 +703,14 @@ def armar_parte(texto, p, es_primera, es_ultima):
     escenas = [e for e in lista_de(p.get("escenas")) if e.get("ver")][:8]
     escenas = escena_vehiculos(texto, escenas, pais)
     escenas, protagonista = escena_protagonista(str(p.get("titulo") or ""), texto, p, escenas)
+    if not str(p.get("seccion")).startswith("deportes"):
+        escenas = escena_cohete(texto, escenas)
+    equipos = equipos_de(texto, p) if str(p.get("seccion")).startswith("deportes") else []
+    if equipos:
+        # En deportes tienen que verse los equipos de los que se habla
+        escenas = [{"palabra": e["dicho"], "ver": f"{e['buscar']} football players in a match or training", "archivo": e["buscar"], "stock": "soccer match"}
+                   for e in equipos] + [x for x in escenas if not any(e["dicho"] in sin_tildes(str(x.get("palabra"))) for e in equipos)]
+        escenas, protagonista = escenas[:8], False
     personas = [x for x in lista_de(p.get("personas")) if x.get("nombre")][:6]
     seccion = str(p.get("seccion") or ("saludo" if es_primera else "despedida" if es_ultima else ""))
     return {"titulo": str(p.get("titulo") or "NOTICIERO"), "texto": texto, "pais": pais, "seccion": seccion,
@@ -538,7 +721,7 @@ def armar_parte(texto, p, es_primera, es_ultima):
             "cargos": {str(x["nombre"]): str(x.get("cargo") or "") for x in personas},
             "paises": {str(x["nombre"]): str(x.get("pais") or "").lower() for x in personas},
             "pistas": {str(x["nombre"]): str(x.get("pista") or "") for x in personas},
-            "protagonista": protagonista, "escenas": [str(e["ver"]) for e in escenas],
+            "equipos": equipos, "protagonista": protagonista, "escenas": [str(e["ver"]) for e in escenas],
             "palabras": [str(e.get("palabra") or "") for e in escenas],
             "archivo": [str(e.get("archivo") or "") for e in escenas],
             "busquedas": [str(e.get("stock") or e["ver"]) for e in escenas] or ["colombia"],
@@ -1225,6 +1408,8 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                           (r"\bpigs?\b", ["a wild boar", "a dog"]), (r"chickens?|poultry|\bhens?\b", ["a duck", "a parrot"])):
             if re.search(si, dicho) and not any(re.search(o.split(" ", 1)[1], dicho) for o in otras):
                 evitar += otras
+        if re.search(r"rocket|spacecraft|booster", dicho) and "transbordador" not in sin_tildes(parte["texto"]):
+            evitar += ["a NASA space shuttle orbiter with wings on the launch pad", "a space shuttle landing on a runway"]
         if es_colombia(parte["pais"]):
             evitar += OTRO_PAIS
         with torch.no_grad():
@@ -1262,6 +1447,8 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             # El animal o el objeto del que trata la noticia sirve aunque la foto no diga de qué país es
             es_protagonista = parte.get("protagonista") and validos[i].get("origen") == 0 and len(escenas) > 0 and \
                 float(parecido[fila, 0]) >= SIRVEN_MINIMO and float(parecido[fila, 0]) > float(m)
+            if validos[i].get("equipo"):
+                es_protagonista = True      # lo prueba el nombre del archivo
             if parte.get("sin_pais"):
                 k_o = validos[i].get("origen")
                 es_protagonista = k_o is not None and k_o < len(escenas) and float(parecido[fila, k_o]) >= SIRVEN_MINIMO
@@ -1271,6 +1458,9 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             # Las de banco que parecen hechas en computador solo sirven si no hay otra de eso mismo. Las de archivo (Wikimedia) son fotos reales
             dudosa = not validos[i].get("local") and float(falsas[fila]) > float(b)
             origen = validos[i].get("origen")
+            if cohete_ajeno(validos[i], escenas[int(t)] if int(t) < len(escenas) else temas[int(t)], parte["texto"]):
+                print("   Otro cohete, fuera:", str(validos[i]["id"])[:70])
+                continue
             if origen is not None and origen < len(escenas) and vehiculo_ajeno(validos[i], escenas[origen]):
                 print("   Vehículo de otro país o de otro tipo, fuera:", str(validos[i]["id"])[:70])
                 continue
@@ -1278,6 +1468,8 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                 # Si se encontró buscando "Estadio El Campín", es de esa escena aunque se parezca a otra.
                 # Con el nombre propio en el archivo se le cree un poco más
                 propio = float(parecido[fila, origen])
+                if validos[i].get("equipo"):
+                    b = max(b, propio + 0.05)
                 claves = [w for w in palabras_de(parte["archivo"][origen]) if len(w) > 3]
                 con_nombre = validos[i].get("local") and claves and \
                     sum(w in palabras_de(str(validos[i]["id"])) for w in claves) >= max(1, len(claves) - 1)
@@ -1567,9 +1759,24 @@ def material_de_parte(parte, segundos=30):
     seguras, dudosas, vistos = [], [], set()
     for nombre in parte["personajes"]:
         agregados = 0
-        for c in fotos_de_persona(nombre, parte["pistas"].get(nombre, "")):
+        candidatas, de_equipo = fotos_de_persona(nombre, parte["pistas"].get(nombre, "")), set()
+        if parte.get("equipos") and (len(nombre.split()) == 1 or not candidatas):
+            con_equipo = foto_de_jugador(nombre, parte["equipos"])
+            de_equipo = {x["id"] for x in con_equipo}
+            candidatas = con_equipo + [x for x in candidatas if x["id"] not in de_equipo]
+            # La foto del artículo de Wikipedia de un futbolista es de él aunque se llame con una palabra
+            if len(nombre.split()) == 1 and not con_equipo and candidatas and "fut" in sin_tildes(parte["pistas"].get(nombre, "") + parte["cargos"].get(nombre, "") + " fut"):
+                titulo = " ".join(palabras_de(str(candidatas[0]["id"])))
+                if sin_tildes(nombre) in titulo:
+                    de_equipo = {candidatas[0]["id"]}
+        for c in candidatas:
             clave = (c["tipo"], c["id"])
             if clave in vistos or agregados == 2:
+                continue
+            if c["id"] in de_equipo:
+                seguras.append(c)
+                vistos.add(clave)
+                agregados += 1
                 continue
             # Con una sola palabra (Pitbull) puede salir otra cosa (un perro): esas se revisan
             (seguras if len(nombre.split()) > 1 else dudosas).append(c)
@@ -1578,7 +1785,13 @@ def material_de_parte(parte, segundos=30):
     print("   Con foto:", sorted({c["persona"] for c in seguras + dudosas}))
     # Para cada cosa que se nombra: fotos reales de archivo con su nombre, y banco de imágenes
     lista = []
+    for e, equipo in enumerate(parte.get("equipos") or []):
+        del_equipo = fotos_de_equipo(equipo, vistos, parte["texto"])
+        print(f"   Equipo {equipo['buscar']}: {len(del_equipo)} fotos o videos reales")
+        lista += [{**x, "origen": e, "equipo": True} for x in del_equipo]
     for e, (archivo, stock) in enumerate(zip(parte["archivo"], parte["busquedas"])):
+        if e < len(parte.get("equipos") or []):
+            continue
         reales, palabras_busqueda = [], archivo.split()
         nombre_propio = parte["palabras"][e] if e < len(parte["palabras"]) else ""
         if nombre_propio[:1].isupper() and len(nombre_propio) > 4:
@@ -2665,6 +2878,15 @@ def hacer_cortinilla(numero, imagen, cuadros, seccion="general"):
     return salida
 
 
+def es_vertical(archivo):
+    # Una foto más alta que ancha: si se recorta, el jugador queda sin cabeza o sin piernas
+    try:
+        with Image.open(archivo) as foto:
+            return foto.width < foto.height * 1.15
+    except Exception:
+        return False
+
+
 def cara_completa(archivo, nombre, ancho, alto):
     # Los retratos son verticales: en vez de recortarlos (y dejar solo los ojos), la foto va entera sobre un fondo borroso de ella misma
     try:
@@ -3129,7 +3351,8 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
             entrada = (["-ss", f"{largo_video * 0.2:.1f}"] if largo_video > 40 else ["-stream_loop", "-1"]) + ["-i", t["archivo"]]
             base = f"[0:v]fps={FPS},scale={ancho}:{alto}:force_original_aspect_ratio=increase,crop={ancho}:{alto},setsar=1[b];"
         elif t["tipo"] == "foto":
-            foto = cara_completa(t["archivo"], f"cv_{indice:02d}_{k:02d}.jpg", ancho * 2, alto * 2) if t["persona"] else t["archivo"]
+            foto = cara_completa(t["archivo"], f"cv_{indice:02d}_{k:02d}.jpg", ancho * 2, alto * 2) if t["persona"] or \
+                (str(parte.get("seccion")).startswith("deportes") and es_vertical(t["archivo"])) else t["archivo"]
             entrada = ["-loop", "1", "-framerate", str(FPS), "-i", foto]
             base = (f"[0:v]scale={ancho * 2}:{alto * 2}:force_original_aspect_ratio=increase,crop={ancho * 2}:{alto * 2}"
                     f":(iw-ow)/2:(ih-oh)/3,zoompan=z='1+0.08*on/{t['cuadros']}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
@@ -3585,7 +3808,7 @@ def principal():
                  "persona": quien or "", "cargo": parte["cargos"].get(quien, ""), "pais": parte["paises"].get(quien, "")})
             if credito and archivo:
                 capa_toma = con_credito(capa_toma, credito, f"credito_{numero:03d}.png")
-            if quien and tipo == "foto" and archivo:
+            if tipo == "foto" and archivo and (quien or (parte.get("equipos") and es_vertical(archivo))):
                 archivo = cara_completa(archivo, f"cara_{numero:03d}.jpg", 2880, 1620)
             anterior = {"numero": numero, "tipo": tipo, "archivo": archivo, "cuadros": cuadros, "capa": capa_toma,
                         "entra_suave": k == 0 and indice > 0, "sale_suave": k == cantidad - 1 and indice < ultima}
