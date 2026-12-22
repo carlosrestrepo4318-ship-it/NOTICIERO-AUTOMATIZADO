@@ -509,6 +509,8 @@ def escribir_con_gemini(limite):
         for este_modelo in lista:
             if este_modelo in sin_cupo or time.time() > corte:
                 continue
+            if "lite" in este_modelo and vuelta <= 6 and any("lite" not in m and m not in sin_cupo for m in lista):
+                continue     # los modelos sencillos se equivocan más: primero se insiste con los buenos (unos 6 minutos o más)
             print(f"Vuelta {vuelta} con {este_modelo}", flush=True)
             try:
                 r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{este_modelo}:generateContent",
