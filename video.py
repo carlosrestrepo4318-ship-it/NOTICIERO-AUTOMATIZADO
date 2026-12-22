@@ -2895,6 +2895,36 @@ def crear_cinta_clip(partes):
     return largo
 
 
+def aviso_de_clip(indice, parte, largo):
+    # Al final del clip, en el lugar de la fecha: "¿Qué piensa usted? Coméntenos", luego la manito y enseguida "Suscríbete" con la
+    # campanita. En noticias tristes no sale. Devuelve cada dibujo con el segundo en que aparece y en el que se va
+    if largo < 18 or re.search(TRISTE, sin_tildes(parte["titulo"] + " " + parte["texto"])):
+        return []
+    k, alto, piezas = 3, 104, []
+    fondo = Image.open(f"marco_{indice:02d}.png").getpixel((8, 1640))[:3]
+    f = ImageFont.truetype(ruta_fuente("titular"), 44 * k)
+    for n, (cuando, hasta) in enumerate(((largo - 9.6, 0), (largo - 9.3, largo - 5.3), (largo - 5.1, 0), (largo - 3.9, 0))):
+        img = Image.new("RGBA", (1080 * k, alto * k), (*fondo, 255 if n == 0 else 0))
+        d = ImageDraw.Draw(img)
+        if n == 1:
+            # Si en la noticia ella ya hizo una pregunta, en pantalla va solo "Coméntenos"
+            pregunto = re.search(r"significa para usted|le afecta a usted|usted que (piensa|opina)", sin_tildes(parte["texto"]))
+            frase = "Coméntenos" if pregunto else "¿Qué piensa usted? Coméntenos"
+            ancho = d.textlength(frase, font=f) / k
+            x = 540 - (ancho + 92) / 2
+            dibujar_globito(d, x + 34, alto / 2, 66, DORADO, k)
+            d.text(((x + 92) * k, alto / 2 * k), frase, font=f, fill=BLANCO, anchor="lm")
+        elif n == 2:
+            dibujar_mano(d, 310, alto / 2, 74, DORADO, k)
+        elif n == 3:
+            d.text((540 * k, alto / 2 * k), "Suscríbete", font=f, fill=BLANCO, anchor="mm")
+            dibujar_campana(d, 770, alto / 2, 76, 0, DORADO, k)
+        nombre = f"avisoclip_{indice:02d}_{n}.png"
+        img.resize((1080, alto), Image.LANCZOS).save(nombre)
+        piezas.append((nombre, cuando, hasta))
+    return piezas
+
+
 def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fecha, cinta=0):
     ancho, alto, arriba = VENTANA
     piezas = []
@@ -2929,9 +2959,21 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
     if cinta:
         entrada_cinta = ["-loop", "1", "-framerate", str(FPS), "-i", "cinta_clip.png"]
         pone_cinta = f"[q][3:v]overlay=x='-mod(n/{FPS}*{CINTA_CLIP[2]}\\,{cinta})':y={CINTA_CLIP[0]}:shortest=1[c];"
+    ultimo = "c"
+    try:
+        avisos = aviso_de_clip(indice, parte, largo)
+    except Exception as error:
+        print("Clip sin el aviso de suscribirse:", parte["titulo"], type(error).__name__, str(error)[:120])
+        avisos = []
+    for n, (archivo, cuando, hasta) in enumerate(avisos):
+        entrada_cinta += ["-loop", "1", "-framerate", str(FPS), "-i", archivo]
+        pone_cinta += (f"[{3 + bool(cinta) + n}:v]format=rgba,fade=t=in:st={cuando:.2f}:d=0.6:alpha=1"
+                       + (f",fade=t=out:st={hasta - 0.6:.2f}:d=0.6:alpha=1" if hasta else "") + f"[a{n}];"
+                       f"[{ultimo}][a{n}]overlay=x=0:y=1588:enable='gte(t,{cuando:.2f})':shortest=1[s{n}];")
+        ultimo = f"s{n}"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", f"v_{indice:02d}.txt",
                     "-loop", "1", "-framerate", str(FPS), "-i", f"marco_{indice:02d}.png", "-i", voz] + entrada_cinta + ["-filter_complex",
-                    f"[0:v]pad=1080:1920:0:{arriba}[p];[p][1:v]overlay=0:0:shortest=1[q];{pone_cinta}[c]ass=sub_{indice:02d}.ass,format=yuv420p[v];"
+                    f"[0:v]pad=1080:1920:0:{arriba}[p];[p][1:v]overlay=0:0:shortest=1[q];{pone_cinta}[{ultimo}]ass=sub_{indice:02d}.ass,format=yuv420p[v];"
                     f"[2:a]apad=pad_dur=0.4[a]", "-map", "[v]", "-map", "[a]", "-t", f"{largo + 0.3:.2f}",
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "aac", "-b:a", "160k",
                     "-movflags", "+faststart", salida], check=True, timeout=600)
@@ -3004,6 +3046,12 @@ def hacer_miniatura(partes, registros, fecha):
         from PIL import ImageEnhance
         saludo = partes[0]
         cual = noticia_del_titular((saludo.get("titulares") or [partes[1]["titulo"]])[0], partes, set()) or 1
+        # La foto, el lugar y el mapa tienen que ser de la misma noticia que dice el gancho
+        del_gancho = noticia_del_titular(str(saludo.get("gancho") or ""), partes, set())
+        if del_gancho and del_gancho != cual:
+            print("Miniatura: el gancho habla de otra noticia, uso esa:", partes[del_gancho]["titulo"])
+            cual = del_gancho
+            saludo = {**saludo, "miniatura": {**(saludo.get("miniatura") or {}), "lugar": ""}}
         foto, credito = foto_de_miniatura(partes, cual, registros)
         W, H = 1280, 720
         img = Image.new("RGB", (W, H), (16, 40, 96))
