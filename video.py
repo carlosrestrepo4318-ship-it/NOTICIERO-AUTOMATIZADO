@@ -306,6 +306,10 @@ Los VEHÍCULOS tienen que ser exactamente del tipo y del país que se dice, y es
 mercante = "merchant cargo ship", buque de guerra = "navy warship", submarino, tren, avión comercial = "passenger airliner",
 avión militar = "military fighter aircraft"; si es ruso, "russian military aircraft" y "Russian Air Force aircraft"; si es
 estadounidense, "United States Air Force aircraft"; si es colombiano, "Fuerza Aérea Colombiana avión".
+Los MISILES y DRONES también, con su país en "ver" y su nombre en "archivo": iraní = "Iran ballistic missile", "Shahed drone"; estadounidense =
+"Tomahawk missile launch", "MQ-9 Reaper"; ruso = "Iskander missile". Todo REAL: nunca dibujos, juguetes, maquetas ni imágenes de computador.
+Si habla de una guerra, muestra ESA guerra (Ucrania = "war in Ukraine damaged buildings", "archivo": "Russian invasion of Ukraine").
+Muestra SIEMPRE lo que se nombra, sin cambiarlo por algo parecido: enfermeras = enfermeras, hospital = hospital, bomberos = bomberos.
 Si hay heridos o muertos, muestra la atención: ambulancia, hospital, helicóptero
 de evacuación médica; nunca sangre, cuerpos, ni explosiones o fuego en lugar de las personas.
 "banderas": TODOS los países que nombra el párrafo distintos de Colombia, máximo 4, en orden (si dice "China, Irán y
@@ -351,7 +355,16 @@ PAISES_VEHICULO = {
     "india": (r"\bindia", "indian", "Indian Air Force aircraft", "Indian Navy ship", "indian"),
 }
 # nombre en la noticia -> (cómo se reconoce en la escena, qué es)
-VEHICULOS = ((r"submarinos?", "submarine", "submarino"), (r"portaaviones", "aircraft carrier", "portaaviones"),
+# Misiles y drones de cada país, con el nombre que tienen en el archivo de Wikimedia (fotos reales)
+ARMAS = {"iran": ("Iran ballistic missile", "Shahed drone"), "russia": ("Russian missile launch Iskander", "Shahed drone Geran"),
+         "united states": ("Tomahawk missile launch", "MQ-9 Reaper"), "ukraine": ("Ukrainian missile launch", "Ukrainian drone military"),
+         "israel": ("Israeli missile launch", "Israeli unmanned aerial vehicle"), "north korea": ("North Korean missile", "North Korean drone"),
+         "china": ("Chinese missile Dongfeng", "Chinese military drone Wing Loong"), "india": ("Indian missile launch Agni", "Indian military drone"),
+         "france": ("French missile launch", "French military drone"), "united kingdom": ("Storm Shadow missile", "RAF Reaper drone"),
+         "colombia": ("Fuerza Aérea Colombiana misil", "dron cuadricóptero")}
+VEHICULOS = ((r"antimisiles?|antiaere[oa]s?|patriot|domo de hierro|defensas? aereas?", "air defense|patriot|anti-?aircraft|interceptor|iron dome", "antimisil"),
+             (r"misil(?:es)?|proyectil(?:es)?", "missile", "misil"), (r"tanques? de guerra|tanques|blindados?", "tank|armored", "tanque"),
+             (r"submarinos?", "submarine", "submarino"), (r"portaaviones", "aircraft carrier", "portaaviones"),
              (r"barcos?|buques?|navios?|fragatas?|destructor(?:es)?|cargueros?|petroleros?|embarcacion(?:es)?",
               "ship|vessel|boat|frigate|tanker|destroyer|carrier", "barco"),
              (r"lanchas?", "boat|speedboat", "lancha"), (r"tren(?:es)?|locomotoras?|ferrocarril(?:es)?", "train|locomotive", "tren"),
@@ -380,22 +393,34 @@ def escena_vehiculos(texto, escenas, pais):
         if not m or tipo in tipos or (tipo == "barco" and "portaaviones" in tipos and "ship" in visto and m.group(0) == "portaaviones"):
             continue
         tipos.add(tipo)
-        if any(re.search(r"\b(?:" + visto + r")s?\b", str(e["ver"]).lower()) for e in escenas):
+        ya = next((e for e in escenas if re.search(r"\b(?:" + visto + r")s?\b", str(e["ver"]).lower())), None)
+        if ya and tipo not in ("misil", "antimisil", "dron", "avion", "tanque"):
             continue
         # Lo que se dice junto al vehículo manda; si no hay nada, la frase entera
         cerca = plano[m.start():m.end() + 45].split(".")[0]
         frase = plano[plano.rfind(".", 0, m.start()) + 1:].split(".")[0]
+        if tipo in ("misil", "dron"):
+            # "misiles contra Ucrania": Ucrania es el blanco, no el dueño
+            cerca = re.split(r"\b(?:contra|hacia|sobre|en|a|al|durante|desde)\b", cerca)[0]
         # "aviones rusos": manda lo de al lado. "Israel lanzó una ofensiva aérea": manda quien la hizo
         de = que_vehiculo(cerca if tipo != "avion" or nombre.startswith("avion") else "", "")[0]
         if not de:
             antes = plano[plano.rfind(".", 0, m.start()) + 1:m.start()]
             dichos = [(x.start(), n) for n, d in PAISES_VEHICULO.items() for x in [re.search(r"\b(?:" + d[0] + r")\b", antes)] if x]
             de = min(dichos)[1] if dichos else que_vehiculo("", pais)[0]
-        clase = que_vehiculo(cerca, pais)[1]
+        clase = "militar" if tipo in ("misil", "antimisil", "tanque") else que_vehiculo(cerca, pais)[1]
         if not clase:
             clase = que_vehiculo(frase, pais)[1]
         gentil, aerea, marina = PAISES_VEHICULO[de][1:4] if de else ("", "", "")
-        if tipo == "tren":
+        if tipo == "misil":
+            ver, archivo, stock = f"real {gentil} military missile being launched", ARMAS.get(de, ("ballistic missile launch military",))[0], "missile launch"
+        elif tipo == "antimisil":
+            quien = "united states" if "patriot" in m.group(0) else de
+            ver, archivo, stock = "real anti-aircraft missile defense system battery", \
+                {"israel": "Iron Dome launcher", "russia": "S-400 missile system"}.get(quien, "MIM-104 Patriot launcher"), "missile defense"
+        elif tipo == "tanque":
+            ver, archivo, stock = f"real {gentil} army battle tank", f"{gentil} army tank".strip(), "army tank"
+        elif tipo == "tren":
             ver, archivo, stock = f"{gentil} train on the railway", f"tren {de or pais}", "train railway"
         elif tipo == "submarino":
             ver, archivo, stock = f"{gentil} navy submarine at sea", (marina.rsplit(" ", 1)[0] + " submarine" if de else "navy submarine"), "submarine"
@@ -415,8 +440,9 @@ def escena_vehiculos(texto, escenas, pais):
             else:
                 ver, archivo, stock = "merchant cargo ship at sea", "buque mercante", "cargo ship"
         elif tipo == "dron":
-            ver, archivo, stock = ("military drone flying", "military drone", "drone flying") if clase != "civil" else \
-                ("drone flying", "dron", "drone flying")
+            ver, archivo, stock = (f"{gentil} military drone aircraft", ARMAS.get(de, ("", "military unmanned aerial vehicle"))[1], "military drone") \
+                if clase == "militar" and de != "colombia" else \
+                ("quadcopter drone flying", "dron cuadricóptero", "drone flying")
         elif tipo == "helicoptero":
             ver, archivo, stock = (f"{gentil} military helicopter flying",
                                    (aerea.replace("aircraft", "helicopter").replace("avión", "helicóptero") or "military helicopter"),
@@ -425,6 +451,11 @@ def escena_vehiculos(texto, escenas, pais):
             ver, archivo, stock = f"{gentil} military fighter aircraft flying", aerea or "military aircraft", "fighter jet"
         else:
             ver, archivo, stock = "passenger airliner airplane", f"avión comercial {de or pais}", "passenger airplane"
+        if ya:
+            # La IA ya la había puesto: se deja, pero buscando la foto real y del país que se dice
+            if clase == "militar" or tipo in ("misil", "antimisil", "tanque"):
+                ya["archivo"], ya["stock"] = archivo, stock
+            continue
         nuevas.append({"palabra": m.group(0).split()[-1], "ver": ver.strip(), "archivo": archivo, "stock": stock})
     # Van primero para que no se queden por fuera
     return (nuevas[:3] + escenas)[:8]
@@ -742,6 +773,13 @@ def sonido_transicion():
     return duracion("transicion.wav")
 
 
+def de_mentiras(tags):
+    # Imágenes hechas por computador, dibujos, juguetes y maquetas, según sus propias etiquetas
+    return bool(re.search(r"\b(?:ai|a\.i\.|ai[- ]generated|generative|3d|cgi|render(?:ed|ing)?|illustration|digital art|artwork|fantasy|sci-?fi|science fiction|"
+                          r"futuristic|animation|animated|cartoon|toys?|lego|miniature|scale model|figurines?|blender|video ?game|concept art|vector|surreal|"
+                          r"photomontage|photoshop|composing|manipulation)\b", str(tags or "").lower()))
+
+
 def permitido(etiquetas):
     etiquetas = (etiquetas or "").lower()
     return not any(palabra in etiquetas for palabra in PROHIBIDAS)
@@ -766,7 +804,7 @@ def candidatos(tipo, termino):
                     chico = v.get("small") or {}
                     mini = v.get("tiny") or {}
                     enlace = medio.get("url") or chico.get("url")
-                    if enlace:
+                    if enlace and not h.get("isAiGenerated") and not de_mentiras(h.get("tags")):
                         lista.append({"tipo": "video", "id": h["id"], "enlace": enlace, "tags": h.get("tags", ""),
                                       "mini": mini.get("thumbnail") or chico.get("thumbnail")
                                       or medio.get("thumbnail"),
@@ -781,6 +819,8 @@ def candidatos(tipo, termino):
             if r.status_code == 200:
                 for h in r.json().get("hits", []):
                     if not permitido(h.get("tags")):
+                        continue
+                    if h.get("isAiGenerated") or de_mentiras(h.get("tags")):
                         continue
                     if h.get("largeImageURL"):
                         lista.append({"tipo": "foto", "id": h["id"], "tags": h.get("tags", ""),
@@ -1081,6 +1121,9 @@ def es_del_lugar(c, parte):
 
 
 # Esto se descarta SIEMPRE, aunque la noticia hable de lo mismo: soldados de juguete no son soldados
+HECHAS_EN_COMPUTADOR = ["a 3d render of a missile", "a 3d render of a military vehicle", "computer generated imagery of a war scene",
+                        "a digital painting of an explosion", "concept art of a fighter jet", "a futuristic science fiction render",
+                        "a toy model of a missile", "a video game scene of a war"]
 FALSAS = ["plastic toy soldiers", "small toy figures", "a toy car", "a lego figure", "a miniature scale model",
           "a screenshot of a video game", "a 3d render of a character", "an illustration or drawing",
           "a child playing with toys", "a wax figure", "a person in a costume",
@@ -1172,6 +1215,8 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
         if es_colombia(parte["pais"]):
             evitar += OTRO_PAIS
         with torch.no_grad():
+            tr = modelo.encode_text(tokens(HECHAS_EN_COMPUTADOR))
+            tr = tr / tr.norm(dim=-1, keepdim=True)
             t = modelo.encode_text(tokens([f"a photo of {x}" for x in temas + evitar]))
             t = t / t.norm(dim=-1, keepdim=True)
             fotos, cuales = [], []
@@ -1186,6 +1231,7 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             f = modelo.encode_image(torch.stack(fotos))
             f = f / f.norm(dim=-1, keepdim=True)
             parecido = f @ t.T
+            falsas = (f @ tr.T).max(dim=1).values
             # ¿Es la foto de un lugar? Entonces tiene que ser del país de la noticia
             tl = modelo.encode_text(tokens([f"a photo of {x}" for x in LUGARES + NO_LUGARES]))
             sl = f @ (tl / tl.norm(dim=-1, keepdim=True)).T
@@ -1206,6 +1252,10 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             if bool(es_lugar[fila]) and not es_protagonista and not es_del_lugar(validos[i], parte):
                 ajenas += 1
                 continue
+            # Las de banco que parecen hechas en computador, fuera. Las de archivo (Wikimedia) son fotos reales
+            if not validos[i].get("local") and float(falsas[fila]) > float(b):
+                print("   Parece hecha en computador, fuera:", str(validos[i]["id"])[:70])
+                continue
             origen = validos[i].get("origen")
             if origen is not None and origen < len(escenas) and vehiculo_ajeno(validos[i], escenas[origen]):
                 print("   Vehículo de otro país o de otro tipo, fuera:", str(validos[i]["id"])[:70])
@@ -1225,6 +1275,10 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             extra = 0.02 if validos[i].get("local") else 0
             if b >= SIRVEN_MINIMO and b + extra > m:
                 notas.append((float(b) + extra, i, int(t)))
+        # En lo militar, si hay foto real de archivo, no se usa la de banco
+        reales = {t for _, i, t in notas if validos[i].get("local") and t < len(escenas)
+                  and re.search(r"missile|military|warship|navy|fighter|army|air defense|anti-aircraft", escenas[t].lower())}
+        notas = [x for x in notas if x[2] not in reales or validos[x[1]].get("local")]
         notas.sort(reverse=True)
         print(f"CLIP dejó {len(notas)} de {len(validos)} para: {parte['titulo']}"
               f" (quité {ajenas} de lugares sin prueba de ser de {parte['pais']})")
