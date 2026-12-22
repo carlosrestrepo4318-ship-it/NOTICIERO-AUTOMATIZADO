@@ -16,9 +16,9 @@ ESTILO = ("presentadora de noticiero colombiana, clara, cálida y profesional, c
           "completa cada palabra, sin comerse sílabas, y con cuidado los nombres propios y las palabras largas")
 # La palabra del día la lee un compañero, con el mismo acento de ella
 VOZ_PALABRA = "Charon"
-ESTILO_PALABRA = ("periodista colombiano, voz de hombre profunda, cálida y con peso, con acento de Bogotá; lee despacio y "
-                  "solemne, como quien lee en voz alta de un gran libro; hace una pausa clara después de decir la palabra, otra "
-                  "después de nombrar al autor y el libro, y respeta cada coma de la cita; pronuncia completa cada palabra")
+ESTILO_PALABRA = ("periodista colombiano, voz de hombre profunda, natural y sencilla, con acento de Bogotá; lee ágil, al mismo ritmo "
+                  "de un noticiero, sin dramatizar, sin alargar las palabras y sin pausas largas; pronuncia completa cada palabra")
+RITMO_PALABRA = 15.0     # letras por segundo; ella va a unas 16. Si él lee más despacio, se acelera un poco sin cambiar el tono
 ESTILO_DESPEDIDA = ESTILO + "; se despide en tono calmado, cercano y elegante, sin afán y sin sonar a comercial"
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 CLAVE = os.environ["GEMINI_API_KEY"]
@@ -36,10 +36,7 @@ for parrafo in texto.split("\n"):
         partes.append((actual, VOZ, ESTILO))
         actual = ""
     if es_palabra:
-        # Los renglones aparte marcan las pausas; las palabras son las mismas del guion
-        pausado = re.sub(r"^(La palabra del día es [^.]+\.)\s*", r"\1\n\n", parrafo)
-        pausado = re.sub(r"(Como (?:escribió|dice) [^:]+:)\s*", r"\1\n\n", pausado, count=1)
-        partes.append((pausado + "\n", VOZ_PALABRA, ESTILO_PALABRA))
+        partes.append((parrafo + "\n", VOZ_PALABRA, ESTILO_PALABRA))
         continue
     actual += parrafo + "\n"
 if actual:
@@ -110,12 +107,16 @@ def fuerza(sonido):
     return sum(muestras) / len(muestras) if muestras else 0
 
 
-def igualar(sonido, referencia):
+def igualar(sonido, referencia, letras=0):
     # Un poco más de graves para que suene profundo, y al mismo volumen de ella
+    segundos = len(sonido) / 48000
+    prisa = min(1.3, max(1.0, RITMO_PALABRA * segundos / letras)) if letras else 1.0
+    if prisa > 1.02:
+        print(f"La palabra del día va {prisa:.2f} veces más rápido")
     r = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "-",
-                        "-af", "volume=0.7,bass=g=4:f=130", "-f", "s16le", "-ar", "24000", "-ac", "1", "-"],
+                        "-af", f"atempo={prisa:.3f},volume=0.7,bass=g=4:f=130", "-f", "s16le", "-ar", "24000", "-ac", "1", "-"],
                        input=sonido, capture_output=True)
-    nuevo = r.stdout if r.returncode == 0 and len(r.stdout) > len(sonido) * 0.9 else sonido
+    nuevo = r.stdout if r.returncode == 0 and len(r.stdout) > len(sonido) / prisa * 0.9 else sonido
     if fuerza(nuevo) and referencia:
         factor = min(2.5, max(0.4, referencia / fuerza(nuevo)))
         nuevo = array.array("h", (max(-32000, min(32000, int(x * factor))) for x in array.array("h", nuevo[:len(nuevo) // 2 * 2]))).tobytes()
@@ -128,14 +129,14 @@ for i, (parte, voz, estilo) in enumerate(partes):
     if i > 0:
         time.sleep(20)
         cambia = voz != VOZ or partes[i - 1][1] != VOZ
-        audio += b"\0" * (43200 if cambia else 24000)  # medio segundo de silencio; casi uno al cambiar de voz
+        audio += b"\0" * (28800 if cambia else 24000)  # medio segundo de silencio, y un poquito más al cambiar de voz
     sonido = pedir_audio(parte, voz, estilo)
     if voz != VOZ and sonido is None:
         print("La voz del compañero no se pudo hoy: la palabra del día la lee ella")
         sonido = pedir_audio(parte)
     elif voz != VOZ:
         print("La palabra del día la lee", voz)
-        sonido = igualar(sonido, volumen)
+        sonido = igualar(sonido, volumen, len(parte))
     volumen = volumen or fuerza(sonido)
     audio += sonido
 

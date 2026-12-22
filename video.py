@@ -2700,12 +2700,19 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
     parte = partes[0]
     total = max(1, round(segundos * FPS))
     frases = [f for f in re.split(r"(?<=[.!?])\s+", parte["texto"].strip()) if f]
-    titulares = parte.get("titulares") or []
+    titulares, en_pantalla = parte.get("titulares") or [], []
     if "noticias más importantes" in parte["texto"]:
-        titulares = []      # el saludo ya no anuncia titulares: arranca de una con la primera noticia
+        # Ella solo saluda; en pantalla pasan rápido tres titulares con su foto: la central y las dos primeras
+        orden = [n for n, x in enumerate(partes) if x.get("central")] + list(range(1, len(partes)))
+        en_pantalla = [n for n in dict.fromkeys(orden) if 0 < n < len(partes) and not partes[n].get("palabra")
+                       and partes[n].get("seccion") != "despedida"][:3]
+        titulares = [partes[n]["titulo"] for n in en_pantalla] if total >= 5 * FPS else []
     elif not titulares or len(frases) <= len(titulares):
         titulares = frases[-3:] if len(frases) > 3 else []
-    if titulares:
+    if titulares and en_pantalla:
+        portada = min(round(2.4 * FPS), total // 3)
+        marcas = [portada + round((total - portada) * i / len(titulares)) for i in range(len(titulares) + 1)]
+    elif titulares:
         primero = len(frases) - len(titulares)
         if segundo:
             inicios = [segundo(len(palabras_de(" ".join(frases[:primero + i])))) for i in range(len(titulares))]
@@ -2720,10 +2727,11 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
     tomas = [hacer_cortinilla(numero, "comienzo.png", marcas[0], "nacional")]
     tomadas = set()
     for i, titular in enumerate(titulares):
-        cual = noticia_del_titular(titular, partes, tomadas)
+        cual = en_pantalla[i] if en_pantalla else noticia_del_titular(titular, partes, tomadas)
         lista = materiales.get(cual) or []
         tomadas.add(cual)
         titulo = partes[cual]["titulo"] if cual and len(titular) > 60 else titular
+        persona = ""
         capa = f"titular_{i}.png"
         rotulo(titulo.rstrip("."), fecha, capa, marca="TITULARES")
         tipo, archivo = "color", None
@@ -2734,8 +2742,10 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
         for c in libres[:3]:
             archivo = bajar(900 + i, c)
             if archivo:
-                tipo = c["tipo"]
+                tipo, persona = c["tipo"], c.get("persona") or ""
                 break
+        if archivo and persona and tipo == "foto":
+            archivo = cara_completa(archivo, f"cara_titular_{i}.jpg", 2880, 1620)
         if not archivo and cual and partes[cual]["lugar"]:
             archivo = crear_mapa(partes[cual]["lugar"], f"titular_mapa_{i}.jpg")
             tipo = "foto" if archivo else tipo
@@ -2743,7 +2753,7 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
             archivo = bandera_de(partes[cual] if cual else parte, f"titular_bandera_{i}.jpg")
             tipo = "foto" if archivo else "color"
         print(f"Titular '{titulo}': imagen de la noticia {cual}, {tipo}")
-        if archivo and archivo.startswith("material_") and ultimo_credito:
+        if archivo and archivo.startswith(("material_", "cara_titular_")) and ultimo_credito:
             capa = con_credito(capa, ultimo_credito, f"titular_{i}c.png")
         tomas.append(hacer_toma(numero + 1 + i, tipo, archivo, marcas[i + 1] - marcas[i], capa,
                                 entra_suave=True, sale_suave=(i == len(titulares) - 1)))

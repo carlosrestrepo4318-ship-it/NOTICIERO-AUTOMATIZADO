@@ -126,7 +126,7 @@ def valores_del_dia():
 def entrada_y_cierre(tomas, audios):
     # (archivo, desde, cuánto dura)
     listas = {}
-    for nombre, desde, largo in (("intro", 0.0, 3.0), ("cierre", 0.0, 3.0)):
+    for nombre, desde, largo in (("intro", 1.0, 2.0), ("cierre", 0.0, 3.0)):
         try:
             largo = min(largo, duracion(f"{nombre}.mp4") - desde - 0.05)
             cuadros = int(largo * FPS)
