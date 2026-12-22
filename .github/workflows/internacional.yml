@@ -33,7 +33,7 @@ jobs:
           # Si el de hoy ya salió bien (por ejemplo, lanzado a mano), el automático no lo repite
           if [ "${{ github.event_name }}" = "schedule" ]; then
             HOY=$(TZ=America/Bogota date +%F)
-            HECHOS=$(gh api "repos/${{ github.repository }}/actions/workflows/internacional.yml/runs?status=success&event=workflow_dispatch&per_page=5" --jq '.workflow_runs[].created_at' | while read F; do TZ=America/Bogota date -d "$F" +%F; done | grep -c "$HOY" || true)
+            HECHOS=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=noticiero_internacional&per_page=5" --jq '.artifacts[].created_at' | while read F; do TZ=America/Bogota date -d "$F" +%F; done | grep -c "$HOY" || true)
             if [ "${HECHOS:-0}" -gt 0 ]; then
               echo "::notice::El internacional de hoy ya salió. No se repite."
               echo "lista=no" >> "$GITHUB_OUTPUT"
