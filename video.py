@@ -8,6 +8,7 @@ import base64
 import hashlib
 import io
 import datetime
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import unicodedata
 from zoneinfo import ZoneInfo
@@ -27,7 +28,7 @@ MODELOS_GEMINI = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro
 
 
 # ---------- Límite de esperas: para que el noticiero nunca se demore horas ----------
-MINUTOS_MAX_IA = 50          # pasado este tiempo ya no se le pregunta más a la IA
+MINUTOS_MAX_IA = 32          # pasado este tiempo ya no se le pregunta más a la IA
 INICIO = time.time()
 agotados = set()             # modelos que ya no tienen cupo hoy: no se vuelven a llamar
 
@@ -172,7 +173,7 @@ def preguntar_groq(contenido, vista=False):
 
 
 WIKI = "https://commons.wikimedia.org/w/api.php"
-CABECERA = {"User-Agent": "NoticieroAutomatizado/1.0 (proyecto personal en GitHub Actions)"}
+CABECERA = {"User-Agent": "BuhoNoticias/2.0 (https://github.com/carlosrestrepo4318-ship-it/NOTICIERO-AUTOMATIZADO) requests"}
 NEUTRAS_COLOMBIA = ["bogota", "colombia landscape", "medellin city", "cartagena colombia"]
 PROHIBIDAS = ["anchor", "presenter", "newsreader", "news reader", "reporter", "journalist",
               "broadcaster", "broadcast", "announcer", "host", "avatar", "studio",
@@ -229,6 +230,8 @@ def leer_json(r):
 
 INSTRUCCIONES_DIVIDIR = """Eres el editor de imágenes de un noticiero colombiano. Abajo están los párrafos del guion,
 cada uno con su número entre corchetes. Tu trabajo es decir qué se debe VER mientras se lee cada uno.
+Piensa como director de fotografía y de edición: imágenes con acción y personas, variadas (una toma abierta del lugar,
+luego los protagonistas, luego un detalle), que cambien al ritmo de lo que se cuenta.
 Regla de oro: LO QUE SE NOMBRA, SE MUESTRA, en el momento en que se nombra, y del lugar del que se habla.
 Devuelve solo un JSON: {"partes": [ ... ]}, con un objeto por cada párrafo, en el mismo orden, con estas claves:
 "n": el número del párrafo.
@@ -236,6 +239,8 @@ Devuelve solo un JSON: {"partes": [ ... ]}, con un objeto por cada párrafo, en 
 "seccion": una de estas: "saludo", "nacional", "internacional", "deportes_nacional", "deportes_internacional",
 "salud", "tecnologia", "farandula", "despedida".
 "pais": el país donde ocurre la noticia, en inglés ("Colombia" para el saludo, la despedida y toda noticia nacional).
+"gancho": solo para el saludo: piensa como director de noticias: frase de 3 a 5 palabras para la miniatura, que
+haga que la gente quiera abrir el video, sobre la noticia más fuerte de las que se anuncian, que dé curiosidad y sea verdad, sin exagerar ("ATRAPADOS EN EL FUEGO CRUZADO").
 "titulares": solo para el saludo, la lista de los titulares que anuncia, en orden, de máximo 8 palabras cada uno.
 "personas": TODAS las personas que nombra el párrafo con nombre y apellido (o nombre artístico), en orden. Cada una es
 {"nombre": tal como está escrito, "cargo": su cargo u oficio en máximo 6 palabras según el texto,
@@ -277,6 +282,7 @@ def armar_parte(texto, p, es_primera, es_ultima):
     personas = [x for x in lista_de(p.get("personas")) if x.get("nombre")][:6]
     seccion = str(p.get("seccion") or ("saludo" if es_primera else "despedida" if es_ultima else ""))
     return {"titulo": str(p.get("titulo") or "NOTICIERO"), "texto": texto, "pais": pais, "seccion": seccion,
+            "gancho": str(p.get("gancho") or ""),
             "titulares": [str(t) for t in lista_de(p.get("titulares"), str)][:5],
             "personajes": [str(x["nombre"]) for x in personas],
             "cargos": {str(x["nombre"]): str(x.get("cargo") or "") for x in personas},
@@ -514,19 +520,35 @@ def candidatos(tipo, termino):
     return lista
 
 
-ultima_wiki = 0.0
+ultima_wiki, wiki_bloqueos, wiki_descanso = 0.0, 0, 0.0
+
+
+class SinWiki:
+    status_code, text = 429, "en pausa"
+
+    def json(self):
+        return {}
 
 
 def pedir_wiki(direccion, parametros):
-    # Wikimedia y Wikipedia frenan si se les pregunta muy seguido: una pregunta cada 2 segundos
-    global ultima_wiki
-    for intento in range(3):
-        time.sleep(max(0, ultima_wiki + 2 - time.time()))
-        r = requests.get(direccion, headers=CABECERA, timeout=30, params=parametros)
+    # Una pregunta por segundo. Si Wikimedia frena, se espera poco y se sigue con los otros bancos:
+    # nunca se queda pegado esperando
+    global ultima_wiki, wiki_bloqueos, wiki_descanso
+    if time.time() < wiki_descanso:
+        return SinWiki()
+    r = SinWiki()
+    for intento in range(2):
+        time.sleep(max(0, ultima_wiki + 1 - time.time()))
+        r = requests.get(direccion, headers=CABECERA, timeout=20, params=parametros)
         ultima_wiki = time.time()
         if r.status_code != 429:
-            break
-        time.sleep(10 * (intento + 1))
+            wiki_bloqueos = 0
+            return r
+        if intento == 0:
+            time.sleep(5)
+    wiki_bloqueos += 1
+    wiki_descanso = time.time() + min(90, 20 * wiki_bloqueos)
+    print(f"Wikimedia pide bajar el ritmo: descanso {min(90, 20 * wiki_bloqueos)} s y sigo con otros bancos")
     return r
 
 
@@ -561,10 +583,12 @@ def candidatos_wiki(termino):
                               "credito": f"{titulo} - {autor} - {licencia} - "
                                          f"{info.get('descriptionurl', '')}"})
         else:
-            print("Wikimedia respondió", r.status_code, r.text[:200])
+            if r.status_code != 429:
+                print("Wikimedia respondió", r.status_code, r.text[:200])
     except Exception as error:
         print("Error buscando en Wikimedia", termino, error)
-    cache[clave] = lista
+    if lista or time.time() >= wiki_descanso:
+        cache[clave] = lista
     return lista
 
 
@@ -944,8 +968,9 @@ def revisar_fotos(parte, lista):
         "Devuelve solo un JSON así: {\"buenas\": [1, 4]}. Si ninguna sirve: {\"buenas\": []}."
     )
     validos, miniaturas = [], []
-    for c in lista:
-        datos = miniatura(c)
+    with ThreadPoolExecutor(6) as grupo_bajadas:  # varias a la vez, para no demorarse
+        bajadas = list(grupo_bajadas.map(miniatura, lista))
+    for c, datos in zip(lista, bajadas):
         if datos:
             validos.append(c)
             miniaturas.append(datos)
@@ -2204,24 +2229,100 @@ def hacer_clip(indice, parte, registro, voz, antes, inicio, largo, segundo, fech
 
 def hacer_clips(partes, registros, voces, cortes, segundo, fecha):
     os.makedirs("clips", exist_ok=True)
-    antes, hechos = 0, 0
+    antes, tareas = 0, []
     for indice, parte in enumerate(partes):
-        cuantas = len(palabras_de(parte["texto"]))
         if indice in registros:
-            try:
-                largo, texto = voces[indice][1], parte["texto"]
-                corte = parte.get("sin_despedida")
-                if corte and segundo:
-                    # El último clip termina antes de la despedida
-                    texto = corte
-                    largo = max(5, segundo(antes + len(palabras_de(corte))) - cortes[indice])
-                hacer_clip(indice, {**parte, "texto": texto}, registros[indice], voces[indice][0], antes,
-                           cortes[indice], largo, segundo, fecha)
-                hechos += 1
-            except Exception as error:
-                print("No pude hacer el clip vertical de", parte["titulo"], type(error).__name__, str(error)[:200])
-        antes += cuantas
+            tareas.append((indice, parte, antes))
+        antes += len(palabras_de(parte["texto"]))
+
+    def uno(tarea):
+        indice, parte, antes = tarea
+        try:
+            largo, texto = voces[indice][1], parte["texto"]
+            corte = parte.get("sin_despedida")
+            if corte and segundo:
+                # El último clip termina antes de la despedida
+                texto = corte
+                largo = max(5, segundo(antes + len(palabras_de(corte))) - cortes[indice])
+            hacer_clip(indice, {**parte, "texto": texto}, registros[indice], voces[indice][0], antes,
+                       cortes[indice], largo, segundo, fecha)
+            return 1
+        except Exception as error:
+            print("No pude hacer el clip vertical de", parte["titulo"], type(error).__name__, str(error)[:200])
+            return 0
+    with ThreadPoolExecutor(3) as grupo:
+        hechos = sum(grupo.map(uno, tareas))
     print("Clips verticales listos:", hechos)
+
+
+def hacer_miniatura(partes, registros, fecha):
+    # Miniatura para YouTube: la foto de la noticia más fuerte y una frase corta con gancho
+    try:
+        saludo = partes[0]
+        cual = noticia_del_titular((saludo.get("titulares") or [partes[1]["titulo"]])[0], partes, set()) or 1
+        fotos = [t for t in registros.get(cual, []) if t["archivo"] and t["tipo"] == "foto"
+                 and not t["archivo"].startswith(("mapa_", "bandera_", "ficha_"))]
+        videos = [t for t in registros.get(cual, []) if t["archivo"] and t["tipo"] == "video"]
+        if fotos:
+            foto = Image.open(max(fotos, key=lambda t: bool(t["persona"]))["archivo"]).convert("RGB")
+        elif videos:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", "1", "-i", videos[0]["archivo"],
+                            "-frames:v", "1", "miniatura_base.jpg"], check=True)
+            foto = Image.open("miniatura_base.jpg").convert("RGB")
+        else:
+            foto = Image.new("RGB", (1280, 720), (24, 52, 104))
+        escala = max(1280 / foto.width, 720 / foto.height)
+        foto = foto.resize((math.ceil(foto.width * escala), math.ceil(foto.height * escala)), Image.LANCZOS)
+        x, y = (foto.width - 1280) // 2, (foto.height - 720) // 4
+        from PIL import ImageEnhance
+        img = ImageEnhance.Color(ImageEnhance.Contrast(foto.crop((x, y, x + 1280, y + 720))).enhance(1.12)).enhance(1.25)
+        sombra_m = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
+        d = ImageDraw.Draw(sombra_m)
+        for k in range(480):
+            d.line([(0, 240 + k), (1280, 240 + k)], fill=(4, 8, 22, int(235 * (k / 480) ** 1.1)))
+        img = Image.alpha_composite(img.convert("RGBA"), sombra_m)
+        d = ImageDraw.Draw(img)
+        texto = (saludo.get("gancho") or partes[cual]["titulo"]).upper().strip(' ."')
+        tam = 128
+        while tam > 60:
+            f = ImageFont.truetype(ruta_fuente("titular"), tam)
+            lineas = partir(d, texto, f, 1180, 9)
+            if len(lineas) <= 2 and max(d.textlength(li, font=f) for li in lineas) <= 1180:
+                break
+            tam -= 6
+        y = 690 - len(lineas) * tam * 1.1
+        for n, linea in enumerate(lineas):
+            d.text((48, y), linea, font=f, fill=(255, 214, 10) if n == len(lineas) - 1 else BLANCO,
+                   stroke_width=8, stroke_fill=(6, 10, 24))
+            y += tam * 1.1
+        fm = ImageFont.truetype(ruta_fuente("titular"), 40)
+        w = d.textlength("BÚHO NOTICIAS", font=fm)
+        d.rectangle([40, 36, 40 + w + 44, 102], fill=ROJO)
+        d.text((62, 43), "BÚHO NOTICIAS", font=fm, fill=BLANCO)
+        ff = ImageFont.truetype(ruta_fuente("marca"), 28)
+        d.rectangle([40, 102, 40 + d.textlength(fecha, font=ff) + 44, 150], fill=(*AZUL_NOCHE, 235))
+        d.text((62, 108), fecha, font=ff, fill=BLANCO)
+        img.convert("RGB").save("miniatura.jpg", quality=92)
+        print("Miniatura lista:", texto)
+    except Exception as error:
+        print("No pude hacer la miniatura:", type(error).__name__, str(error)[:200])
+
+
+def guardar_lista(partes, fecha):
+    # Lista de noticias del día, con el enlace de donde salió cada una para poder comprobarla
+    fuentes = []
+    if os.path.exists("fuentes.json"):
+        with open("fuentes.json", encoding="utf-8") as archivo:
+            fuentes = json.load(archivo)
+    lineas = [f"BÚHO NOTICIAS - {fecha}", "", "ANUNCIO PARA COPIAR:", "", "Hoy en Búho Noticias:"]
+    lineas += ["• " + p["titulo"] for p in partes[1:]] + ["", "", "PARA REVISAR ANTES DE PUBLICAR (noticia y de dónde salió):"]
+    for n, p in enumerate(partes[1:], 1):
+        de = next((f for f in fuentes if f.get("inicio") and p["texto"].startswith(f["inicio"][:50])), None)
+        lineas += ["", f"{n}. {p['titulo']}", "   " + p["texto"]]
+        lineas.append(f"   FUENTE: {de['medio']} - {de['titulo']}\n   {de['enlace']}" if de
+                      else "   FUENTE: no la pude identificar; revísela con más cuidado")
+    with open("lista_noticias.txt", "w", encoding="utf-8") as archivo:
+        archivo.write("\n".join(lineas) + "\n")
 
 
 def guardar_descripcion(partes, fecha):
@@ -2235,7 +2336,7 @@ def guardar_descripcion(partes, fecha):
     lineas = ["===== PARA YOUTUBE (descripción) =====", "", f"Búho Noticias Nacional - {fecha}", "", "En este noticiero:"]
     lineas += ["- " + t for t in temas]
     if fuentes:
-        lineas += ["", "Fuentes de las noticias:"] + [f"- {f['medio']}: {f['enlace']}" for f in fuentes]
+        lineas += ["", "Fuentes de las noticias:"] + list(dict.fromkeys(f"- {f['medio']}: {f['enlace']}" for f in fuentes))
     lineas += ["", "Voz creada con inteligencia artificial. Las imágenes son de archivo o ilustrativas.",
                "Imágenes: Pixabay, Pexels, Wikimedia Commons y Openverse."]
     if mapas_hechos:
@@ -2443,6 +2544,8 @@ def principal():
                     "-c:a", "aac", "-b:a", "160k", "-shortest", "noticiero.mp4"], check=True)
     poner_intro("intro.mp4", ruta_cierre="cierre.mp4")
     hacer_clips(partes, registros, voces, cortes, segundo, fecha)
+    hacer_miniatura(partes, registros, fecha)
+    guardar_lista(partes, fecha)
     guardar_descripcion(partes, fecha)
     if sin_foto:
         print("PERSONAS SIN FOTO LIBRE HOY:", "; ".join(sin_foto))

@@ -69,6 +69,8 @@ jobs:
             noticiero.mp3
             noticiero.mp4
             descripcion.txt
+            miniatura.jpg
+            lista_noticias.txt
       - name: guardar los clips verticales
         uses: actions/upload-artifact@v5
         with:

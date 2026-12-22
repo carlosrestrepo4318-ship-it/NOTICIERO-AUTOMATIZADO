@@ -388,13 +388,13 @@ print(guion)
 
 # Las fuentes de cada noticia se guardan aparte, para la descripción del video
 usadas = []
-for parrafo in [p for p in guion.split("\n") if p.strip()][1:-1]:
+for parrafo in [p for p in guion.split("\n") if len(p.strip()) > 160]:
     claves = palabras_clave(parrafo)
     notas = [(len(claves & palabras_clave(titulo + " " + cuerpo[:1200])) + 2 * len(claves & palabras_clave(titulo)), titulo)
              for _, noticias in CONTEXTO for titulo, _, cuerpo in noticias]
     nota, titulo = max(notas, default=(0, ""))
-    if nota >= 6 and titulo not in [u["titulo"] for u in usadas]:
-        usadas.append({"titulo": titulo, "medio": ENLACES[titulo][0], "enlace": ENLACES[titulo][1]})
+    if nota >= 6:
+        usadas.append({"inicio": parrafo.strip()[:60], "titulo": titulo, "medio": ENLACES[titulo][0], "enlace": ENLACES[titulo][1]})
 with open("fuentes.json", "w", encoding="utf-8") as f:
     json.dump(usadas, f, ensure_ascii=False)
 print("Fuentes usadas:", [u["medio"] for u in usadas])
