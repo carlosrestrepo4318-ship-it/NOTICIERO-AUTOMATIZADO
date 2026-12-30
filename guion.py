@@ -337,7 +337,7 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 fecha_hoy = f"{DIAS[ahora.weekday()]} {ahora.day} de {MESES[ahora.month - 1]} de {ahora.year}"
 
-DESPEDIDA = ("Dale me gusta, suscríbete y activa la campanita. Esto fue Búho Noticias. Hasta mañana.")
+DESPEDIDA = ("Dale me gusta, compártelo, suscríbete y activa la campanita. Esto fue Búho Noticias. Hasta mañana.")
 
 def hacer_prompt(letras):
     return f"""Eres el director de noticias de Búho Noticias, un noticiero colombiano serio. Decides qué
@@ -655,6 +655,11 @@ parrafos = una_sola_pregunta(parrafos, central)
 parrafos, central = orden_nacional(parrafos, central, raices)
 # Los titulares solo sirven para ordenar: al aire va el saludo y de una la primera noticia
 parrafos[0] = SALUDO_AL_AIRE
+# La despedida, siempre con las palabras exactas. Si llegó pegada a la última noticia, esa noticia no se pierde
+if len(parrafos[-1]) > 260:
+    parrafos[-1] = re.split(r"\s*(?:Dale me gusta|Esto fue|Hasta mañana)", parrafos[-1])[0]
+    parrafos.append("")
+parrafos[-1] = DESPEDIDA
 guardar_central(parrafos, central)
 guion = "\n\n".join(parrafos)
 

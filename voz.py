@@ -15,7 +15,7 @@ ESTILO = ("presentadora de noticiero colombiana, clara, cálida y profesional, c
           "completa cada palabra, sin comerse sílabas, y con cuidado los nombres propios y las palabras largas; "
           "si le hace una pregunta al oyente, la dice natural y con la misma voz de las noticias, hace una pausa corta y dice completo "
           "y sin afán lo que sigue")
-ESTILO_DESPEDIDA = ESTILO + "; se despide en tono calmado, cercano y elegante, sin afán y sin sonar a comercial"
+ESTILO_DESPEDIDA = ESTILO + "; se despide con ánimo y una sonrisa, ágil y cercana, todo seguido y sin pausas largas, y sin sonar a comercial"
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 CLAVE = os.environ["GEMINI_API_KEY"]
 
@@ -92,7 +92,8 @@ audio = b""
 for i, (parte, estilo) in enumerate(partes):
     if i > 0:
         time.sleep(20)
-        audio += b"\0" * 24000  # medio segundo de silencio
+        # Medio segundo de silencio; antes de la despedida, la mitad, para que no se quede callada
+        audio += b"\0" * (12000 if estilo == ESTILO_DESPEDIDA else 24000)
     audio += pedir_audio(parte, estilo)
 
 with wave.open("noticiero.wav", "wb") as w:

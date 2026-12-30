@@ -3134,16 +3134,23 @@ def dibujar_globito(d, cx, cy, tam, color, k=1):
 
 
 DORADO = (232, 205, 140)
-LUGARES_CIERRE = (405, 775, 1145, 1515)      # dónde va cada dibujo en la pantalla final
+LUGARES_CIERRE = (300, 630, 960, 1290, 1620)      # dónde va cada dibujo en la pantalla final
 
 
 def icono_campana(t):
-    # Pantalla final: la campanita se mece apenas, con calma
+    # Pantalla final: la campanita se mece
     k = 2
     capa = Image.new("RGBA", (300 * k, 300 * k), (0, 0, 0, 0))
     dibujar_campana(ImageDraw.Draw(capa), 150, 150, 92, 7 * math.sin(t * 2.4), (*DORADO, 255), k)
     salida = Image.new("RGBA", (ANCHO, ALTO), (0, 0, 0, 0))
-    salida.paste(capa.resize((300, 300), Image.LANCZOS), (LUGARES_CIERRE[2] - 150, 560 - 150))
+    salida.paste(capa.resize((300, 300), Image.LANCZOS), (LUGARES_CIERRE[3] - 150, 560 - 150))
+    # Cada dibujo se enciende más o menos cuando ella lo dice
+    d = ImageDraw.Draw(salida)
+    for x, cuando in zip(LUGARES_CIERRE, (0.2, 1.0, 1.8, 2.7, 3.5)):
+        paso = (t - cuando) / 0.7
+        if 0 <= paso <= 1:
+            radio = 100 + 26 * paso
+            d.ellipse([x - radio, 560 - radio, x + radio, 560 + radio], outline=(*DORADO, int(255 * (1 - paso))), width=7)
     return salida
 
 
@@ -3161,14 +3168,20 @@ def tarjeta_suscribete(nombre):
     d.text((960 * k, 300 * k), "Búho Noticias, todos los días", font=ImageFont.truetype(ruta_fuente("titular"), 68 * k), fill=BLANCO, anchor="mm")
     d.rectangle([870 * k, 372 * k, 1050 * k, 377 * k], fill=ROJO)
     f = ImageFont.truetype(ruta_fuente("texto"), 38 * k)
-    for n, (x, texto) in enumerate(zip(LUGARES_CIERRE, ("Me gusta", "Suscríbete", "Campanita", "Comentarios"))):
+    for n, (x, texto) in enumerate(zip(LUGARES_CIERRE, ("Me gusta", "Compartir", "Suscríbete", "Campanita", "Comentarios"))):
         d.ellipse([(x - 100) * k, 460 * k, (x + 100) * k, 660 * k], outline=DORADO, width=3 * k)
         if n == 0:
             dibujar_mano(d, x, 560, 96, DORADO, k)
         elif n == 1:
+            # Compartir: tres puntos unidos
+            for a, b in ((44, -40), (44, 40)):
+                d.line([(x - 40) * k, 560 * k, (x + a) * k, (560 + b) * k], fill=DORADO, width=9 * k)
+            for a, b in ((-40, 0), (44, -40), (44, 40)):
+                d.ellipse([(x + a - 19) * k, (560 + b - 19) * k, (x + a + 19) * k, (560 + b + 19) * k], fill=DORADO)
+        elif n == 2:
             d.rounded_rectangle([(x - 56) * k, 522 * k, (x + 56) * k, 598 * k], 18 * k, outline=DORADO, width=6 * k)
             d.polygon([((x - 15) * k, 540 * k), ((x - 15) * k, 580 * k), ((x + 22) * k, 560 * k)], fill=DORADO)
-        elif n == 3:
+        elif n == 4:
             dibujar_globito(d, x, 560, 92, DORADO, k)
         d.text((x * k, 712 * k), texto, font=f, fill=BLANCO, anchor="mm")
     img.resize((ANCHO, ALTO), Image.LANCZOS).save(nombre, quality=95)
