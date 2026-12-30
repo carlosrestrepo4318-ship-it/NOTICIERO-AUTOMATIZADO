@@ -20,7 +20,7 @@ CLAVE_PIXABAY = os.environ["PIXABAY_API_KEY"]
 ENCONTRADAS = re.findall(r"\d+-[0-9a-fA-F]{20,}", CLAVE_PIXABAY)
 PIXABAY = ENCONTRADAS[0] if ENCONTRADAS else CLAVE_PIXABAY.strip()
 ANCHO, ALTO, FPS = 1920, 1080, 30
-SEGUNDOS_POR_TOMA = 3.6
+SEGUNDOS_POR_TOMA = 2.7
 SEGUNDOS_TRANSICION = 1.8
 FUENTE = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 _correr_original = subprocess.run
@@ -120,6 +120,29 @@ def elegir_groq(preferidos):
     return orden_groq(preferidos, preferidos is MODELOS_GROQ_VISTA)[0]
 
 
+groq_ritmo = {}      # modelo -> (cuándo, tokens que quedaban, tokens por minuto, lo que gastó el último pedido)
+
+
+def esperar_turno_groq(modelo, vista):
+    # Groq deja unos 8.000 tokens por minuto. Se espera lo justo ANTES de preguntar, en vez de chocar y perder el turno
+    if modelo not in groq_ritmo:
+        return
+    cuando, quedan, limite, gasto = groq_ritmo[modelo]
+    quedan = min(limite, quedan + limite * (time.time() - cuando) / 60)
+    falta = min(gasto * 1.1, limite * 0.95) - quedan
+    if vista and falta > 0:
+        time.sleep(min(60, falta / limite * 60 + 1))
+
+
+def anotar_ritmo_groq(modelo, r):
+    try:
+        quedan, limite = (float(r.headers[f"x-ratelimit-{x}-tokens"]) for x in ("remaining", "limit"))
+        gasto = float((r.json().get("usage") or {}).get("total_tokens") or 3500)
+        groq_ritmo[modelo] = (time.time(), quedan, limite, max(gasto, groq_ritmo.get(modelo, (0, 0, 0, 0))[3]))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        pass
+
+
 def preguntar_groq(contenido, vista=False):
     # Devuelve el JSON que responde Groq, o None si no se pudo
     if not GROQ:
@@ -133,15 +156,18 @@ def preguntar_groq(contenido, vista=False):
         modelo = orden[0]
         # Groq cuenta también lo que uno reserva para la respuesta: se pide solo lo necesario
         cuerpo = {"model": modelo, "messages": [{"role": "user", "content": contenido}],
-                  "temperature": 0.2, "max_tokens": 900 if vista else 4500}
+                  "temperature": 0.2, "max_tokens": 300 if vista else 4500}
         if sin_pensar and "qwen" in modelo:
             cuerpo["reasoning_effort"] = "none"
         elif "gpt-oss" in modelo:
             cuerpo["reasoning_effort"] = "low"
         try:
+            esperar_turno_groq(modelo, vista)
             r = requests.post(URL_GROQ + "/chat/completions", headers={"Authorization": "Bearer " + GROQ},
                               json=cuerpo, timeout=90)
             if r.status_code == 200:
+                if vista:
+                    anotar_ritmo_groq(modelo, r)
                 texto = r.json()["choices"][0]["message"]["content"] or ""
                 texto = re.sub(r"<think>.*?</think>", "", texto, flags=re.S)
                 texto = texto.replace("```json", "").replace("```", "")
@@ -263,7 +289,7 @@ con nombre y cargo o equipo si hace falta. Mal: "Indiana Fernández se suma a Ar
 asistente de la selección argentina femenina". Con palabras propias, nunca igual al título del medio. Para el saludo y la
 despedida, "NOTICIERO".
 "seccion": una de estas: "saludo", "nacional", "internacional", "economia", "deportes_nacional", "deportes_internacional",
-"salud", "ciencia", "tecnologia", "palabra" (la palabra del día), "despedida".
+"salud", "ciencia", "tecnologia", "despedida".
 "pais": el país donde ocurre la noticia, en inglés ("Colombia" para el saludo, la despedida y toda noticia nacional).
 "miniatura": solo para el saludo: {"ver": frase corta en inglés de la foto más fuerte para la NOTICIA CENTRAL, la misma del gancho, con
 personas o vehículos en acción y el país, como "colombian army soldiers with rifles in the jungle"; si la noticia es de una
@@ -305,6 +331,8 @@ Sé MUY estricto y concreto: equipos con su nombre ("Real Betis jugadores", "Boy
 ("Ejército Nacional de Colombia soldados"), nunca algo genérico cuando el párrafo da un nombre. Si habla de fútbol,
 en "stock" pon "soccer", nunca "football". Muestra también las ACCIONES: si habla de
 un ataque o incursión aérea, aviones militares; de un dron, un dron; de una captura, policías con capturados.
+SOLDADOS Y POLICÍAS NO SON LO MISMO: si el párrafo dice Ejército, soldados, tropas o militares, pide "colombian army soldiers in camouflage
+uniform" (o del país que sea) y nunca policías; si dice Policía, pide policías y nunca soldados.
 Los VEHÍCULOS tienen que ser exactamente del tipo y del país que se dice, y eso va escrito en "ver" y en "archivo": buque
 mercante = "merchant cargo ship", buque de guerra = "navy warship", submarino, tren, avión comercial = "passenger airliner",
 avión militar = "military fighter aircraft"; si es ruso, "russian military aircraft" y "Russian Air Force aircraft"; si es
@@ -484,6 +512,25 @@ def vehiculo_ajeno(c, ver):
     return any(set(d[4].split()) & set(escrito) for n, d in PAISES_VEHICULO.items() if n != de)
 
 
+VEHICULO_CON_PAIS = r"\b(?:aircraft|airplane|plane|jet|fighter (?:jet|aircraft|plane)|bomber|warship|navy ship|submarine|helicopter|frigate|destroyer|(?<!water )tank|armored vehicle|patrol boat|ambulance)s?\b"
+
+
+def vehiculo_sin_prueba(c, ver, parte):
+    # Un helicóptero, un avión o un tanque solo sale si está escrito que es del país del que se habla. Sin prueba, no sale
+    ver = ver.lower()
+    if not re.search(VEHICULO_CON_PAIS, ver):
+        return False
+    de = next((n for n, d in PAISES_VEHICULO.items() if re.search(r"\b" + d[1] + r"\b", ver)), "")
+    escrito = set(palabras_de(f"{c.get('tags', '')} {c['id']} {c.get('credito', '')}"))
+    if de and de != "colombia":
+        # Aviones y barcos de guerra de otro país: con su nombre escrito. Los de pasajeros o de carga no
+        return bool(re.search(r"military|navy|warship|fighter|bomber|army|submarine|frigate|destroyer", ver)) and not (set(PAISES_VEHICULO[de][4].split()) & escrito)
+    if es_colombia(parte["pais"]) or de == "colombia":
+        propias = (SITIOS_COLOMBIA - {"armenia", "bolivar", "cordoba", "florencia", "segovia", "sucre", "caldas", "cesar", "cartagena"}) | {"avianca", "satena", "fac"}
+        return not (propias & escrito)
+    return False
+
+
 # Por si la IA no dice cuál es el protagonista: lo que más sale en las noticias y se tiene que ver
 PROTAGONISTAS = (
     (r"os[ao]s? polar(?:es)?", "polar bear on snow", "Ursus maritimus", "polar bear"),
@@ -526,7 +573,7 @@ EQUIPOS = [(a, b, d) for a, b, d in (x.split("|") for x in """atletico nacional|
 millonarios|Millonarios Fútbol Club|millonarios
 america de cali|América de Cali|america de cali
 deportivo cali|Deportivo Cali|deportivo cali
-santa fe|Independiente Santa Fe|independiente santa fe;santa fe fc;santa fe v;v santa fe
+independiente santa fe,santa fe|Independiente Santa Fe|independiente santa fe;santa fe fc;santa fe v;v santa fe
 junior|Junior de Barranquilla|junior de barranquilla;atletico junior;junior fc
 independiente medellin,dim|Deportivo Independiente Medellín|independiente medellin
 once caldas|Once Caldas|once caldas
@@ -578,13 +625,62 @@ copa sudamericana,sudamericana|Copa Sudamericana|sudamericana
 liga betplay,liga colombiana,futbol colombiano|Categoría Primera A fútbol|betplay;primera a;liga aguila;liga postobon
 serie a|Serie A football|serie a
 bundesliga|Bundesliga football|bundesliga
-mundial,copa del mundo|FIFA World Cup|world cup""".split("\n"))]
+mundial,copa del mundo|FIFA World Cup|world cup
+union de santa fe|Club Atlético Unión|union de santa fe;atletico union
+union magdalena|Unión Magdalena|union magdalena
+boyaca chico|Boyacá Chicó|boyaca chico
+aguilas doradas|Águilas Doradas|aguilas doradas
+cucuta deportivo|Cúcuta Deportivo|cucuta deportivo
+envigado|Envigado FC|envigado fc;envigado futbol
+santos laguna|Santos Laguna|santos laguna
+santos|Santos FC|santos fc;santos futebol clube;santos v;v santos;santos x;x santos
+sao paulo|São Paulo FC|sao paulo fc;sao paulo futebol clube
+fluminense|Fluminense FC|fluminense
+botafogo|Botafogo FR|botafogo
+cruzeiro|Cruzeiro EC|cruzeiro
+gremio|Grêmio FBPA|gremio
+atletico mineiro|Atlético Mineiro|atletico mineiro
+godoy cruz|Godoy Cruz|godoy cruz
+estudiantes de la plata|Estudiantes de La Plata|estudiantes de la plata
+san lorenzo|San Lorenzo de Almagro|san lorenzo
+colo colo|Colo-Colo|colo colo
+penarol|Peñarol|penarol
+sporting de lisboa,sporting de portugal,sporting cp|Sporting CP|sporting cp;sporting clube de portugal;sporting lisbon
+villarreal|Villarreal CF|villarreal
+real sociedad|Real Sociedad|real sociedad
+girona|Girona FC|girona fc
+getafe|Getafe CF|getafe
+udinese|Udinese Calcio|udinese
+lazio|SS Lazio|ss lazio
+atalanta|Atalanta BC|atalanta bc;atalanta bergamo
+fiorentina|ACF Fiorentina|fiorentina
+marsella|Olympique de Marseille|olympique de marseille;olympique marseille
+nottingham forest|Nottingham Forest|nottingham forest
+brighton|Brighton & Hove Albion|brighton hove;brighton and hove;brighton v;v brighton
+everton|Everton FC|everton
+al nassr|Al-Nassr|al nassr
+al hilal|Al-Hilal|al hilal""".split("\n"))]
 SELECCIONES = {"colombia": "Colombia", "argentina": "Argentina", "brasil": "Brazil", "espana": "Spain", "francia": "France", "inglaterra": "England",
                "alemania": "Germany", "italia": "Italy", "portugal": "Portugal", "uruguay": "Uruguay", "ecuador": "Ecuador", "peru": "Peru",
                "chile": "Chile", "paraguay": "Paraguay", "bolivia": "Bolivia", "venezuela": "Venezuela", "mexico": "Mexico", "marruecos": "Morocco",
                "paises bajos": "Netherlands", "belgica": "Belgium", "croacia": "Croatia", "japon": "Japan", "estados unidos": "United States"}
 LIGAS = {"Premier League football", "La Liga football", "UEFA Champions League", "Copa Libertadores", "Copa Sudamericana", "Categoría Primera A fútbol",
          "Serie A football", "Bundesliga football", "FIFA World Cup"}
+# Estos no son equipos aunque salgan en una noticia de deportes
+NO_SON_EQUIPOS = {"fifa", "uefa", "conmebol", "concacaf", "dimayor", "conmebol fifa", "google", "vodafone", "nike", "adidas", "puma", "netflix", "espn", "win sports",
+                  "comite olimpico internacional", "federacion colombiana de futbol", "ministerio del deporte", "liga", "copa", "club", "seleccion"}
+# Si de un equipo casi no hay fotos libres, por lo menos se ve su estadio de verdad
+ESTADIOS = {"Atlético Nacional": "Estadio Atanasio Girardot", "Deportivo Independiente Medellín": "Estadio Atanasio Girardot", "Millonarios Fútbol Club": "Estadio El Campín",
+            "Independiente Santa Fe": "Estadio El Campín", "América de Cali": "Estadio Pascual Guerrero", "Deportivo Cali": "Estadio Deportivo Cali",
+            "Junior de Barranquilla": "Estadio Metropolitano Roberto Meléndez", "Once Caldas": "Estadio Palogrande", "Deportes Tolima": "Estadio Manuel Murillo Toro",
+            "Deportivo Pereira": "Estadio Hernán Ramírez Villegas", "Atlético Bucaramanga": "Estadio Alfonso López Bucaramanga", "Deportivo Pasto": "Estadio Departamental Libertad",
+            "Unión Magdalena": "Estadio Sierra Nevada Santa Marta", "Boyacá Chicó": "Estadio La Independencia Tunja", "Cúcuta Deportivo": "Estadio General Santander",
+            "Santos FC": "Vila Belmiro", "SE Palmeiras": "Allianz Parque", "CR Flamengo": "Maracanã", "Fluminense FC": "Maracanã", "Corinthians": "Neo Química Arena",
+            "Boca Juniors": "La Bombonera", "River Plate": "Estadio Monumental Buenos Aires", "Manchester City F.C.": "Etihad Stadium Manchester",
+            "Manchester United F.C.": "Old Trafford", "Newcastle United F.C.": "St James' Park Newcastle", "Liverpool F.C.": "Anfield", "Chelsea F.C.": "Stamford Bridge stadium",
+            "Tottenham Hotspur F.C.": "Tottenham Hotspur Stadium", "Aston Villa F.C.": "Villa Park", "Nottingham Forest": "City Ground Nottingham",
+            "Sporting CP": "Estádio José Alvalade", "Getafe CF": "Coliseum Alfonso Pérez", "Udinese Calcio": "Stadio Friuli", "Santos Laguna": "Estadio Corona Torreón",
+            "Godoy Cruz": "Estadio Malvinas Argentinas"}
 # Si el nombre del equipo es una sola palabra ("Chelsea", "Valencia"), la foto tiene que decir además que es de fútbol
 DE_FUTBOL = (r"\b(?:fc|cf|sc|ac|f c|football|futbol|soccer|vs?|versus|match|game|players?|jugador\w*|training|entrenamiento|fans?|supporters?|hinchas?|hinchada|"
              r"stadium|estadio|league|liga|cup|copa|partido|squad|team|equipo|lineup|goal|gol|striker|midfielder|defender|goalkeeper)\b")
@@ -613,7 +709,11 @@ OTRA_CATEGORIA = r"\b(?:women|womens|woman|femenin[oa]|feminin[oa]?|ladies|fraue
 
 def equipos_de(texto, p):
     # Los equipos y selecciones que nombra una noticia de deportes, en orden
-    limpio = " ".join(palabras_de(texto))
+    # Apellidos y ciudades que suenan a equipo: "Vinícius Júnior", "Rafael Santos Borré", "Everton Ribeiro", "Porto Alegre", "fichajes millonarios"
+    propio = re.sub(r"\b(?:Vin[ií]cius|Neymar|Sampaio|Roberto|Carlos) J[uú]nior\b|\b[A-ZÁÉÍÓÚ][a-záéíóú]+ Santos\b(?! (?:FC|Laguna))|\bSantos (?!FC|Laguna)[A-ZÁÉÍÓÚ][a-záéíóú]+|"
+                    r"\bde los Santos\b|\bEverton [A-ZÁÉÍÓÚ][a-záéíóú]+|\bPorto Alegre\b|\bmillonari[oa]s?\b|\bColón de Santa Fe\b|\bprovincia de Santa Fe\b", " ", texto)
+    propio = re.sub(r"\b([Ee]l|[Aa]l|[Dd]el) Manchester\b(?! City| United)", r"\1 Manchester United", propio)
+    limpio = " ".join(palabras_de(propio))
     vistos, lista = [], []
 
     def agregar(donde, dicho, buscar, prueba):
@@ -633,7 +733,7 @@ def equipos_de(texto, p):
     # Los que no están en la lista: los que dijo la IA
     for e in lista_de(p.get("equipos"), str)[:4]:
         nombre = " ".join(palabras_de(e))
-        if len(nombre) > 3 and nombre in limpio and not any(nombre in x["dicho"] or x["dicho"] in nombre for _, x in lista):
+        if len(nombre) > 3 and nombre in limpio and nombre not in NO_SON_EQUIPOS and not any(nombre in x["dicho"] or x["dicho"] in nombre for _, x in lista):
             f1 = re.search(r"formula (?:uno|1|one)|\bf1\b|gran premio|escuderia", limpio)
             antes = len(lista)
             agregar(limpio.index(nombre), nombre, e + " Formula One" if f1 else e, nombre)
@@ -644,25 +744,54 @@ def equipos_de(texto, p):
 
 
 def fotos_de_equipo(equipo, vistos, texto):
-    # Fotos y videos reales del equipo, recientes: en partido o entrenando. El nombre del archivo tiene que decir el equipo
-    lista = []
-    este = datetime.datetime.now().year
+    # Fotos y videos reales del equipo, recientes: en partido o entrenando. Se sabe que son de ese equipo por el nombre del archivo o
+    # porque están guardadas en la categoría del equipo en Wikimedia
+    lista, este = [], datetime.datetime.now().year
     mujeres = re.search(r"femenin|mujeres", sin_tildes(texto))
-    terminos = [f"{equipo['buscar']} headquarters", f"{equipo['buscar']} building office", f"{equipo['buscar']} {este - 1}", equipo["buscar"]]
-    for termino in terminos if equipo.get("empresa") else [f"{equipo['buscar']} {este}", f"{equipo['buscar']} {este - 1}", f"{equipo['buscar']} players match", f"{equipo['buscar']} training",
-                    f"{equipo['buscar']} fans supporters", f"hinchas {equipo['buscar']}"]:
-        for tipo in ("wiki", "wikivideo"):
-            if tipo == "wikivideo" and "training" not in termino and "match" not in termino:
+    otra = OTRA_CATEGORIA.replace("|basket\\w*|baloncesto", "") if re.search(r"baloncesto|\bnba\b", sin_tildes(texto)) else OTRA_CATEGORIA
+
+    def agregar(opciones, probado=False, antiguedad=9):
+        for c in opciones:
+            escrito = str(c["id"]).split(":", 1)[-1] if not str(c["id"]).startswith("openverse:") else c.get("credito", "").split(" - ")[0]
+            nombre = " ".join(palabras_de(escrito))
+            clave = (c["tipo"], c["id"])
+            if clave in vistos or clave in usados or not (probado or es_del_equipo(nombre, equipo)):
                 continue
-            for c in (candidatos_wiki_tema(termino) if tipo == "wiki" else candidatos_wiki_video(termino)):
-                nombre = " ".join(palabras_de(str(c["id"]).split(":", 1)[-1]))
-                anios = [int(x) for x in re.findall(r"(?<!\d)(19\d\d|20\d\d)", str(c["id"]))]
-                if (c["tipo"], c["id"]) in vistos or (c["tipo"], c["id"]) in usados or not es_del_equipo(nombre, equipo):
-                    continue
-                if (anios and max(anios) < este - 9) or (not mujeres and re.search(OTRA_CATEGORIA, nombre)):
-                    continue
-                vistos.add((c["tipo"], c["id"]))
-                lista.append((-(max(anios) if anios else este - 8), len(lista), {**c, "local": True}))
+            anios = [int(x) for x in re.findall(r"(?<!\d)(19\d\d|20\d\d)", escrito + " " + str(c.get("fecha") or ""))]
+            anios = [x for x in anios if x <= este]
+            if (anios and max(anios) < este - antiguedad) or (not mujeres and re.search(otra, nombre)):
+                continue
+            vistos.add(clave)
+            lista.append((-(max(anios) if anios else este - 8), len(lista), {**c, "local": True}))
+
+    buscar = equipo["buscar"]
+    if equipo.get("empresa"):
+        for termino in (f"{buscar} headquarters", f"{buscar} building office", f"{buscar} {este - 1}", f'intitle:"{buscar}"'):
+            agregar(candidatos_wiki_tema(termino))
+    else:
+        # Con comillas y solo en el título: así no se pierden por palabras como "F.C.", que casi ningún archivo trae
+        nombres = list(dict.fromkeys([x for x in equipo["prueba"].split(";") if len(x) > 4 and not re.search(r"^v |^x | [vx]$", x)][:2] + [buscar]))
+        for nombre in nombres:
+            agregar(candidatos_wiki_tema(f'intitle:"{nombre}"', nuevas=True))
+        if len(lista) < 8:
+            agregar(candidatos_wiki_tema(f'deepcat:"{buscar}"', nuevas=True), probado=True)
+        for termino in (f"{buscar} {este}", f"{buscar} {este - 1}", f"{buscar} players match", f"{buscar} fans supporters", f"hinchas {buscar}"):
+            if len(lista) >= 14:
+                break
+            agregar(candidatos_wiki_tema(termino))
+        for termino in (f"{nombres[0]} training", f"{nombres[0]} match"):
+            agregar(candidatos_wiki_video(termino))
+        if len(lista) < 4:
+            agregar(candidatos_openverse(f"{buscar} futbol" if " " not in buscar else buscar))
+        if len(lista) < 3:
+            # De los clubes con pocas fotos libres sirven unas un poco más viejas
+            for nombre in nombres:
+                agregar(candidatos_wiki_tema(f'intitle:"{nombre}"', nuevas=True), antiguedad=15)
+        if len(lista) < 3 and ESTADIOS.get(buscar):
+            antes = len(lista)
+            agregar(candidatos_wiki_tema(ESTADIOS[buscar], nuevas=False)[:6], probado=True, antiguedad=15)
+            lista[antes:] = [(0, n, {**c, "estadio": True}) for _, n, c in lista[antes:antes + 3]]     # de últimas
+            print(f"   {buscar}: casi no hay fotos libres, agrego {len(lista) - antes} de su estadio")
     lista = [c for _, _, c in sorted(lista, key=lambda x: x[:2])]
     # Primero los jugadores, y dos de la hinchada
     hinchas = [c for c in lista if re.search(r"\b(?:fans?|supporters?|hinchas?|hinchada|aficion\w*|torcida|tifo|ultras|barra|crowd)\b", " ".join(palabras_de(str(c["id"]))))]
@@ -722,6 +851,8 @@ def armar_parte(texto, p, es_primera, es_ultima):
     pais = str(p.get("pais") or "Colombia")
     escenas = [e for e in lista_de(p.get("escenas")) if e.get("ver")][:8]
     escenas = escena_vehiculos(texto, escenas, pais)
+    if es_colombia(pais) or "colombia" in sin_tildes(texto):
+        escenas = escenas_de_grupos(texto, escenas)
     escenas, protagonista = escena_protagonista(str(p.get("titulo") or ""), texto, p, escenas)
     if not str(p.get("seccion")).startswith("deportes"):
         escenas = escena_cohete(texto, escenas)
@@ -747,7 +878,7 @@ def armar_parte(texto, p, es_primera, es_ultima):
             "pistas": {str(x["nombre"]): str(x.get("pista") or "") for x in personas},
             "equipos": equipos or empresas, "protagonista": protagonista, "escenas": [str(e["ver"]) for e in escenas],
             "palabras": [str(e.get("palabra") or "") for e in escenas],
-            "archivo": [str(e.get("archivo") or "") for e in escenas],
+            "archivo": [str(e.get("archivo") or "") for e in escenas], "grupos": {n: e["grupo"] for n, e in enumerate(escenas) if e.get("grupo")},
             "busquedas": [str(e.get("stock") or e["ver"]) for e in escenas] or ["colombia"],
             "banderas": [b for b in lista_de(p.get("banderas")) if re.fullmatch(r"[A-Za-z]{2}", str(b.get("codigo")))][:4],
             "lugar": str(p.get("lugar") or ""), "neutras": neutras_del_pais(pais)}
@@ -756,7 +887,7 @@ def armar_parte(texto, p, es_primera, es_ultima):
 def dividir_guion(guion):
     parrafos = [p.strip() for p in guion.split("\n") if p.strip()]
     # El saludo puede venir en varias líneas (los titulares aparte): se juntan
-    while len(parrafos) > 3 and len(parrafos[1]) < 160:
+    while len(parrafos) > 3 and len(parrafos[1]) < 160 and "noticias más importantes" not in parrafos[0]:
         parrafos[0] += " " + parrafos.pop(1)
     numerados = [f"[{n}] {p}" for n, p in enumerate(parrafos, 1)]
     datos = {}
@@ -794,6 +925,13 @@ def dividir_guion(guion):
     # La central es la que trae la pregunta al público; si ninguna la trae (muertos, guerra), la que va en su puesto
     noticias = [n for n in range(1, len(partes)) if partes[n]["seccion"] not in ("palabra", "despedida")]
     con_pregunta = [n for n in noticias if re.search(r"coméntenos|¿[^?]*\busted(?:es)?\b[^?]*\?", partes[n]["texto"].lower())]
+    try:
+        # El guion deja escrito cuál es la central: así no se confunde aunque no lleve pregunta
+        with open("central.txt", encoding="utf-8") as f:
+            comienzo = f.read().strip()[:60]
+        con_pregunta = [n for n in noticias if comienzo and partes[n]["texto"].startswith(comienzo)] or con_pregunta
+    except OSError:
+        pass
     if noticias:
         cual = con_pregunta[0] if con_pregunta else noticias[min(PUESTO_CENTRAL, len(noticias)) - 1]
         partes[cual]["central"] = True
@@ -828,6 +966,24 @@ BAJA = r"\b(?:baj(?:a|an|o|aron)|cae|caen|cayo|cayeron|caida|retroced\w+|descend
 DELICADAS = r"\b(?:culpos\w+|dolos\w+|asesin\w+|homicidi\w+|feminicid\w+|muert[oea]s?|muere\w*|secuestr\w+|terroris\w+|violaci\w+|corrup\w+|renunci\w+|captur\w+|absuel\w+|inocente\w*)\b"
 
 
+# Distintas formas de decir lo mismo: si el titular usa una y la noticia otra, el titular es cierto
+SINONIMOS = (r"\b(?:muert[oea]s?|muri\w+|muere\w*|fallec\w+|victimas? mortal(?:es)?|victimas? fatal(?:es)?|perd(?:io|ieron|er) la vida|sin vida|mato|mataron|mata|matan|"
+             r"asesin\w+|homicidi\w+|feminicidi\w+|decesos?|cadaver(?:es)?|cobr\w+ la vida)\b",
+             r"\b(?:captur\w+|deten\w+|detuv\w+|arrest\w+|aprehend\w+)\b", r"\b(?:renunci\w+|dimi\w+|dejo el cargo|deja el cargo)\b",
+             r"\b(?:secuestr\w+|plagi\w+|raptad\w+|rehen(?:es)?)\b", r"\b(?:absuel\w+|absolv\w+|absuelt\w+|inocen\w+)\b",
+             r"\b(?:corrup\w+|sobornos?|coimas?|cohecho|peculado)\b", r"\b(?:terroris\w+|atentados?)\b")
+A_MEDIAS = r"(?:\b(?:deja|dejan|dejo|dejaron|causa|causan|suma|suman|van|ya|mas|menos|unos|unas|un|una|el|la|los|las|de|del|a|al|en|con|por|tras|y|que|se|su|sus|dos|tres|" \
+           r"cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|veinte|treinta|cien|mil)|\d[\d.,]*)$"
+
+
+def dice_lo_mismo(palabra, cuerpo):
+    if palabra[:5] in cuerpo:
+        return True
+    if re.match(r"asesin|homicid|feminicid", palabra):
+        return bool(re.search(r"\b(?:asesin\w+|homicid\w+|feminicid\w+|mato|mataron)\b", cuerpo))
+    return any(re.search(grupo, palabra) and re.search(grupo, cuerpo) for grupo in SINONIMOS)
+
+
 def titular_cierto(titular, texto):
     # El letrero no puede decir algo que la noticia no dice ("homicidio culposo" si fue con dolo, "a la baja" si subió)
     t, cuerpo = sin_tildes(titular), sin_tildes(texto)
@@ -838,12 +994,13 @@ def titular_cierto(titular, texto):
             titular = " ".join(corto.split())
             t = sin_tildes(titular)
     for m in list(re.finditer(DELICADAS, t))[::-1]:
-        if m.group(0)[:5] in cuerpo:
+        if dice_lo_mismo(m.group(0), cuerpo):
             continue
         # Se quita desde el "por" o el "con" que trae esa palabra
         antes = re.split(r"\s+(?:por|con|de|a|en|tras)\s+(?!.*\s(?:por|con|tras)\s)", titular[:m.start()], maxsplit=1)[0] if m.start() else ""
         antes = re.sub(r"\s+(?:por|con|de|a|en|tras|y|la|el)$", "", antes.strip())
-        if len(antes.split()) >= 4:
+        # Solo se recorta si había un "por" o un "con" donde cortar y lo que queda es una frase completa
+        if len(antes.split()) >= 4 and len(antes) < len(titular[:m.start()].strip()) and not re.search(A_MEDIAS, sin_tildes(antes)):
             titular = antes
             t = sin_tildes(titular)
         else:
@@ -1119,23 +1276,33 @@ def pedir_wiki(direccion, parametros):
     return r
 
 
-def candidatos_wiki(termino):
-    clave = ("wiki", termino)
+def candidatos_wiki(termino, nuevas=False, dibujo=False):
+    # nuevas: primero las subidas hace poco, y más resultados
+    clave = ("wiki", termino, nuevas, dibujo) if nuevas or dibujo else ("wiki", termino)
     if clave in cache:
         return cache[clave]
-    lista = []
+    lista, fallo = [], False
     try:
-        r = pedir_wiki(WIKI, {
+        parametros = {
             "action": "query", "format": "json", "generator": "search",
-            "gsrsearch": f"filetype:bitmap {termino}", "gsrnamespace": 6, "gsrlimit": 25,
-            "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920})
+            "gsrsearch": f"filetype:{'drawing' if dibujo else 'bitmap'} {termino}", "gsrnamespace": 6, "gsrlimit": 50 if nuevas else 25,
+            **({"gsrsort": "create_timestamp_desc"} if nuevas else {}),
+            "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920}
+        r = pedir_wiki(WIKI, parametros)
         if r.status_code == 200:
-            paginas = r.json().get("query", {}).get("pages", {})
+            datos = r.json()
+            if datos.get("error"):
+                # Wikimedia a veces contesta "bien" pero con un error adentro: antes eso se tomaba como "no hay fotos"
+                print("Wikimedia no pudo buscar:", termino, "|", str(datos["error"].get("info") or datos["error"])[:120])
+                time.sleep(4)
+                datos = pedir_wiki(WIKI, parametros).json()
+                fallo = bool(datos.get("error")) or not datos
+            paginas = datos.get("query", {}).get("pages", {})
             for p in sorted(paginas.values(), key=lambda x: x.get("index", 99)):
                 info = (p.get("imageinfo") or [{}])[0]
-                if info.get("mime") not in ("image/jpeg", "image/png"):
+                if info.get("mime") not in (("image/svg+xml",) if dibujo else ("image/jpeg", "image/png")):
                     continue
-                if info.get("width", 0) < 500:
+                if info.get("width", 0) < 500 and not dibujo:
                     continue
                 grande = info.get("thumburl") or info.get("url")
                 if not grande:
@@ -1146,7 +1313,7 @@ def candidatos_wiki(termino):
                 titulo = p.get("title", "").removeprefix("File:")
                 lista.append({"tipo": "foto", "id": "wiki:" + titulo, "enlace": grande,
                               "mini": grande.replace("/1920px-", "/640px-"), "pequeno": None,
-                              "persona": termino,
+                              "persona": termino, "fecha": limpiar(meta.get("DateTimeOriginal", {}).get("value"))[:40],
                               "credito": f"{titulo} - {autor} - {licencia} - "
                                          f"{info.get('descriptionurl', '')}"})
         else:
@@ -1154,12 +1321,13 @@ def candidatos_wiki(termino):
                 print("Wikimedia respondió", r.status_code, r.text[:200])
     except Exception as error:
         print("Error buscando en Wikimedia", termino, error)
-    if lista or time.time() >= wiki_descanso:
+    if lista or (time.time() >= wiki_descanso and not fallo):
         cache[clave] = lista
     return lista
 
 
 openverse_bloqueos = 0
+openverse_personas = 0
 
 
 def candidatos_openverse(termino):
@@ -1309,9 +1477,9 @@ def candidatos_pexels(termino):
     return lista
 
 
-def candidatos_wiki_tema(termino):
+def candidatos_wiki_tema(termino, nuevas=False, dibujo=False):
     # Wikimedia también sirve para temas y lugares, no solo para personas
-    return [{k: v for k, v in c.items() if k != "persona"} for c in candidatos_wiki(termino)]
+    return [{k: v for k, v in c.items() if k != "persona"} for c in candidatos_wiki(termino, nuevas, dibujo)]
 
 
 def miniatura(c):
@@ -1390,6 +1558,105 @@ GENTE = ["a group of people up close", "people inside a room", "a family at home
 OTRO_PAIS = ["a european town with old buildings", "a snowy winter landscape", "a street in europe",
              "an icy highway in winter", "a wide freeway with many lanes", "american soldiers in the desert", "soldiers in the snow", "a street in asia",
              "a highway in the united states", "a street in the middle east", "a european village"]
+# Un soldado no es un policía: si la noticia habla del Ejército no puede salir la Policía, y al revés
+DICE_POLICIA = r"\b(?:polici\w+|patruller\w+|antidisturbios|undmo|esmad|gaula|police\w*|cops?|sheriff|swat|polizei|carabiner\w+)\b"
+DICE_MILITAR = r"\b(?:soldad\w+|ejercito\w*|militar(?:es)?|tropas?|infanteria|batallon|fuerzas armadas|army|soldiers?|military|troops?|infantry|marines)\b"
+VE_POLICIA = ["police officers in uniform", "riot police with shields", "a police officer wearing a police vest", "a police car", "a police motorcycle",
+              "traffic police on a street"]
+VE_MILITAR = ["army soldiers in camouflage uniforms", "soldiers with rifles in camouflage", "military troops patrolling", "an armored military vehicle",
+              "a military parade"]
+UNIFORME_CLARO = 0.22
+
+
+# Grupos armados de Colombia: (cómo se dicen, cómo se reconocen en el nombre de la foto, búsquedas en Wikimedia)
+GRUPOS = {
+    "ELN": (r"\beln\b|ejercito de liberacion nacional", r"\beln\b|ejercito de liberacion nacional|national liberation army",
+            ['intitle:ELN Colombia guerrilla', '"Ejército de Liberación Nacional" Colombia guerrilleros', 'deepcat:"National Liberation Army (Colombia)"', "ELN guerrilleros brazalete"]),
+    "FARC": (r"\bfarc\b|disidenci\w+|segunda marquetalia|estado mayor central", r"\bfarc\b|farc ep|fuerzas armadas revolucionarias|revolutionary armed forces of colombia",
+             ["intitle:FARC guerrilleros", "intitle:FARC guerrilla Colombia", 'deepcat:"Revolutionary Armed Forces of Colombia"', "FARC-EP combatientes"]),
+    "Clan del Golfo": (r"clan del golfo|autodefensas gaitanistas|ejercito gaitanista|\bagc\b", r"clan del golfo|gaitanistas?|\bagc\b|autodefensas",
+                       ['"Clan del Golfo"', '"Autodefensas Gaitanistas"', "Clan del Golfo capturados"])}
+# Cabecillas que casi todos conocen por el alias: así aparecen en Wikipedia
+ALIAS = {"luciano marin": "Iván Márquez", "nestor gregorio vera": "Iván Mordisco", "eliecer herlinto chamorro": "Antonio García", "israel ramirez": "Pablo Beltrán",
+         "rodrigo londono": "Rodrigo Londoño Echeverri", "jobanis de jesus avila": "Chiquito Malo", "nicolas rodriguez bautista": "Nicolás Rodríguez Bautista",
+         "seuxis pausias hernandez": "Jesús Santrich", "hernan dario velasquez": "El Paisa"}
+
+
+def grupo_de(texto):
+    limpio = sin_tildes(texto)
+    return next((g for g, d in GRUPOS.items() if re.search(d[0], limpio)), "")
+
+
+def escenas_de_grupos(texto, escenas):
+    # Si nombran al ELN, a las FARC o al Clan del Golfo tienen que verse ellos, no el Ejército
+    limpio, nuevas = sin_tildes(texto), []
+    for g, (dicho, _, _) in GRUPOS.items():
+        m = re.search(dicho, limpio)
+        if m:
+            nuevas.append({"palabra": m.group(0), "ver": f"{g} guerrilla fighters with armbands and rifles in Colombia", "archivo": g, "stock": "guerrilla", "grupo": g})
+    otras = [e for e in escenas if not grupo_de(str(e.get("palabra") or "")) and not (nuevas and re.search(r"guerrill", str(e["ver"]).lower()))]
+    return (nuevas[:2] + otras)[:8]
+
+
+def fotos_de_grupo(grupo, vistos):
+    # Fotos reales de ese grupo: lo prueba el nombre del archivo o la categoría de Wikimedia donde está guardada
+    lista = []
+    for termino in GRUPOS[grupo][2]:
+        if len(lista) >= 8:
+            break
+        for c in candidatos_wiki_tema(termino):
+            nombre = " ".join(palabras_de(str(c["id"]).split(":", 1)[-1]))
+            clave = (c["tipo"], c["id"])
+            if clave in vistos or clave in usados or not (termino.startswith("deepcat") or re.search(GRUPOS[grupo][1], nombre)):
+                continue
+            if re.search(r"\b(?:map|mapa|logo|emblem|escudo|flag|bandera|desmovilizad\w*|document\w*|libro|book|stamp)\b", nombre):
+                continue
+            vistos.add(clave)
+            lista.append({**c, "local": True, "equipo": True, "grupo": True})
+    return lista[:8]
+
+
+def bandera_de_grupo(grupo, vistos):
+    # Si no hay ni una foto libre de ellos, por lo menos se ve su bandera, que es la misma del brazalete
+    for c in candidatos_wiki_tema(f"intitle:flag {grupo} Colombia", dibujo=True) + candidatos_wiki_tema(f"intitle:bandera {grupo} Colombia", dibujo=True):
+        nombre = " ".join(palabras_de(str(c["id"]).split(":", 1)[-1]))
+        if re.search(r"\b(?:flag|bandera)\b", nombre) and re.search(GRUPOS[grupo][1], nombre) and (c["tipo"], c["id"]) not in usados:
+            vistos.add((c["tipo"], c["id"]))
+            return [{**c, "local": True}]
+    return []
+
+
+def nombre_por_alias(nombre, texto):
+    # "Luciano Marín, conocido como alias Iván Márquez": en Wikipedia está por el alias
+    conocido = next((a for n, a in ALIAS.items() if n in sin_tildes(nombre)), "")
+    m = re.search(re.escape(nombre) + r",?\s+(?:(?:conocid[oa]|mejor conocid[oa]) (?:como|con el)\s+)?\balias\s+[\"'“«]?([A-ZÁÉÍÓÚÑ][\wáéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][\wáéíóúñ]+){0,2})", texto)
+    return conocido or (m[1] if m and " " in m[1] else "")
+
+
+def de_que_uniforme(texto):
+    # "militar", "policia" o "" si nombra a los dos o a ninguno. El "Ejército de Liberación Nacional" es el ELN, no el Ejército
+    limpio = re.sub(r"ejercito (?:de liberacion nacional|gaitanista)", " ", sin_tildes(texto))
+    policia, militar = bool(re.search(DICE_POLICIA, limpio)), bool(re.search(DICE_MILITAR, limpio))
+    return "" if policia == militar else "policia" if policia else "militar"
+
+
+def uniforme_ajeno(c, parte, policia, militar):
+    # Verdadero si la foto es del otro uniforme. policia y militar: qué tanto se parece la foto a cada uno
+    pedido = de_que_uniforme(parte["texto"])
+    origen = c.get("origen")
+    if not pedido and origen is not None and origen < len(parte.get("escenas") or []):
+        # La noticia habla de los dos: manda lo que se está nombrando en ese momento
+        dicho = parte["palabras"][origen] if origen < len(parte["palabras"]) else ""
+        pedido = de_que_uniforme(dicho) or de_que_uniforme(parte["escenas"][origen])
+    if not pedido:
+        return False
+    escrito = de_que_uniforme(" ".join(palabras_de(f"{c.get('tags', '')} {str(c['id']).split(':', 1)[-1]}")))
+    if escrito and escrito != pedido:
+        return True
+    propio, otro = (militar, policia) if pedido == "militar" else (policia, militar)
+    return otro >= UNIFORME_CLARO and otro > propio + 0.01
+
+
 _clip = None
 
 
@@ -1498,6 +1765,9 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             # ¿Es la foto de un lugar? Entonces tiene que ser del país de la noticia
             tl = modelo.encode_text(tokens([f"a photo of {x}" for x in LUGARES + NO_LUGARES]))
             sl = f @ (tl / tl.norm(dim=-1, keepdim=True)).T
+            tu = modelo.encode_text(tokens([f"a photo of {x}" for x in VE_POLICIA + VE_MILITAR]))
+            su = f @ (tu / tu.norm(dim=-1, keepdim=True)).T
+            de_policia, de_militar = su[:, :len(VE_POLICIA)].max(dim=1).values, su[:, len(VE_POLICIA):].max(dim=1).values
             if es_colombia(parte["pais"]):
                 tg = modelo.encode_text(tokens([f"a photo of {x}" for x in GENTE]))
                 gente = (f @ (tg / tg.norm(dim=-1, keepdim=True)).T).max(dim=1).values
@@ -1524,11 +1794,20 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
             # Las de banco que parecen hechas en computador solo sirven si no hay otra de eso mismo. Las de archivo (Wikimedia) son fotos reales
             dudosa = not validos[i].get("local") and float(falsas[fila]) > float(b)
             origen = validos[i].get("origen")
+            if not validos[i].get("grupo") and uniforme_ajeno(validos[i], parte, float(de_policia[fila]), float(de_militar[fila])):
+                print("   Uniforme equivocado (soldados por policías o al revés), fuera:", str(validos[i]["id"])[:70])
+                continue
             if cohete_ajeno(validos[i], escenas[int(t)] if int(t) < len(escenas) else temas[int(t)], parte["texto"]):
                 print("   Otro cohete, fuera:", str(validos[i]["id"])[:70])
                 continue
             if origen is not None and origen < len(escenas) and vehiculo_ajeno(validos[i], escenas[origen]):
                 print("   Vehículo de otro país o de otro tipo, fuera:", str(validos[i]["id"])[:70])
+                continue
+            # Se mira lo que se buscaba y también lo que de verdad parece la foto
+            parece = escenas[int(t)] if int(t) < len(escenas) else ""
+            buscaba = escenas[origen] if origen is not None and origen < len(escenas) else ""
+            if not validos[i].get("grupo") and any(vehiculo_sin_prueba(validos[i], x, parte) for x in {parece, buscaba} if x):
+                print("   Vehículo sin prueba de ser de ese país, fuera:", str(validos[i]["id"])[:70])
                 continue
             if origen is not None and origen < len(escenas):
                 # Si se encontró buscando "Estadio El Campín", es de esa escena aunque se parezca a otra.
@@ -1547,6 +1826,8 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                     t = origen
             # Una foto real de archivo del lugar vale un poco más que una de banco
             extra = 0.02 if validos[i].get("local") else 0
+            if es_colombia(parte["pais"]) and es_del_lugar(validos[i], parte):
+                extra += 0.03      # en las de Colombia van primero las que dicen ser de aquí: médicos, hospitales, soldados
             if b >= SIRVEN_MINIMO and b + extra > m:
                 (ultimo_recurso if dudosa else notas).append((float(b) + extra, i, int(t)))
         cubiertas, ultimo_recurso = {t for _, _, t in notas}, sorted(ultimo_recurso, reverse=True)
@@ -1644,6 +1925,8 @@ def revisar_fotos(parte, lista):
         "Lo que el televidente espera ver es: " + "; ".join(parte.get("escenas") or parte["busquedas"]) + ". "
         + (f"El hecho es en {parte['lugar']}: las calles, carreteras, pueblos y paisajes tienen que ser de "
            "ahí o verse como los de esa región, no los de otra parte del mundo. " if parte.get("lugar") else "") +
+        {"militar": "La noticia habla de SOLDADOS o militares (uniforme camuflado): descarta toda imagen de policías. ",
+           "policia": "La noticia habla de POLICÍAS: descarta toda imagen de soldados con camuflado. "}.get(de_que_uniforme(parte["texto"]), "") +
         "Aprueba solo las que muestren algo de eso. No apruebes fotos generales de ciudades, "
         "paisajes, carros o barcos que no tengan que ver con lo que se cuenta. "
         "Las marcadas como \"foto de archivo de\" son fotos reales de Wikimedia: apruébalas "
@@ -1694,10 +1977,20 @@ def revisar_fotos(parte, lista):
                 elegidas += numeros_buenos(datos, grupo)
         if contesto:
             print(f"Groq aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
+            # Cada equipo del que se habla tiene que verse: si Groq botó todas las suyas, se dejan las dos mejores que aprobó CLIP
+            for e, equipo in enumerate(parte.get("equipos") or []):
+                if not equipo.get("empresa") and not any(c.get("equipo") and c.get("origen") == e for c in elegidas):
+                    suyas = [c for c in validos if c.get("equipo") and c.get("origen") == e][:2]
+                    if suyas:
+                        print(f"   Dejo {len(suyas)} de {equipo['buscar']}, que tiene que verse")
+                        elegidas += suyas
+            for e in parte.get("grupos", {}):
+                if not any(c.get("grupo") and c.get("origen") == e for c in elegidas):
+                    elegidas += [c for c in validos if c.get("grupo") and c.get("origen") == e][:2]
             return elegidas
     if mejores is not None:
         print("Groq no pudo; uso las que aprobó CLIP:", parte["titulo"])
-        return validos[:10]
+        return validos[:7]      # CLIP es menos exigente: solo las mejores
     print("OJO: fotos SIN REVISAR en:", parte["titulo"])
     return validos[:6]
 
@@ -1769,6 +2062,7 @@ def es_otra_persona(nombre, lo_que_se_sabe):
 
 def fotos_de_persona(nombre, pista, cargo=""):
     """Todas las fuentes libres para una persona, de la más segura a la menos."""
+    global openverse_personas
     lista = foto_propia(nombre)
     if lista:
         return [{**c, "persona": nombre} for c in lista]
@@ -1782,6 +2076,10 @@ def fotos_de_persona(nombre, pista, cargo=""):
     lista += [x for x in candidatos_wiki(f'"{nombre}"') if nombre_completo_en(nombre, x["id"])]
     if not lista:
         # Fotos oficiales publicadas con licencia libre (muchas presidencias y ministerios usan Flickr)
+        # Openverse sin clave deja unas 5 búsquedas por hora: máximo 2 para personas, las demás son para los equipos
+        if openverse_personas >= 2:
+            return lista
+        openverse_personas += 1
         lista += [x for x in candidatos_openverse(nombre) if nombre_completo_en(nombre, x.get("credito", "").split(" - ")[0])]
     if not lista and len(nombre.split()) > 1:
         lista += [x for x in candidatos_wiki(nombre) if nombre_completo_en(nombre, x["id"])]
@@ -1863,6 +2161,10 @@ def material_de_parte(parte, segundos=30):
     for nombre in parte["personajes"]:
         agregados = 0
         candidatas, de_equipo = fotos_de_persona(nombre, parte["pistas"].get(nombre, ""), parte["cargos"].get(nombre, "")), set()
+        alias = nombre_por_alias(nombre, parte["texto"])
+        if alias and not candidatas:
+            candidatas = [{**x, "persona": nombre} for x in fotos_de_persona(alias, parte["pistas"].get(nombre, ""), parte["cargos"].get(nombre, ""))]
+            print(f"   {nombre} se busca como {alias}: {len(candidatas)} fotos")
         if parte.get("equipos") and not parte["equipos"][0].get("empresa"):
             con_equipo = foto_de_jugador(nombre, parte["equipos"])
             de_equipo = {x["id"] for x in con_equipo}
@@ -1890,11 +2192,16 @@ def material_de_parte(parte, segundos=30):
     lista = []
     for e, equipo in enumerate(parte.get("equipos") or []):
         del_equipo = fotos_de_equipo(equipo, vistos, parte["texto"])
-        print(f"   Equipo {equipo['buscar']}: {len(del_equipo)} fotos o videos reales")
+        print(f"   {'Empresa' if equipo.get('empresa') else 'Equipo'} {equipo['buscar']}: {len(del_equipo)} fotos o videos reales")
         lista += [{**x, "origen": e, "equipo": True} for x in del_equipo]
     for e, (archivo, stock) in enumerate(zip(parte["archivo"], parte["busquedas"])):
         if e < len(parte.get("equipos") or []):
             continue
+        if e in parte.get("grupos", {}):
+            del_grupo = fotos_de_grupo(parte["grupos"][e], vistos)
+            print(f"   Grupo armado {parte['grupos'][e]}: {len(del_grupo)} fotos reales")
+            lista += [{**x, "origen": e} for x in del_grupo]
+            continue      # de los bancos de imágenes no: ahí saldrían soldados de otra parte
         reales, palabras_busqueda = [], archivo.split()
         nombre_propio = parte["palabras"][e] if e < len(parte["palabras"]) else ""
         if nombre_propio[:1].isupper() and len(nombre_propio) > 4:
@@ -1902,6 +2209,18 @@ def material_de_parte(parte, segundos=30):
                 if (c["tipo"], c["id"]) not in vistos:
                     vistos.add((c["tipo"], c["id"]))
                     reales.append({k: v for k, v in c.items() if k != "persona"} | {"mini": c["enlace"], "local": True})
+        # Soldados y policías: fotos reales de los de ese país, que en los bancos de imágenes casi no hay
+        uniforme = de_que_uniforme(nombre_propio) or de_que_uniforme(parte["escenas"][e])
+        if uniforme:
+            aqui = es_colombia(parte["pais"])
+            terminos = {"militar": ["Colombian Army soldiers", "Ejército Nacional de Colombia soldados", "Colombian soldiers"] if aqui else [f"{parte['pais']} army soldiers"],
+                        "policia": ["Policía Nacional de Colombia", "Colombian National Police"] if aqui else [f"{parte['pais']} police officers"]}[uniforme]
+            for termino in terminos:
+                if len(reales) < 6:
+                    reales += buscar_fotos([termino], vistos, 4, ("wiki",))
+        if es_colombia(parte["pais"]) and re.search(r"\b(?:doctor|physician|nurse|surgeon|hospital|medical|clinic|patient)s?\b", parte["escenas"][e].lower()):
+            # Médicos y hospitales de Colombia
+            reales += buscar_fotos(["médicos Colombia", "hospital Colombia"], vistos, 3, ("wiki",))
         # Si con todas las palabras no hay nada en el archivo, se intenta con menos
         while palabras_busqueda and len(reales) < 3:
             reales += buscar_fotos([" ".join(palabras_busqueda)], vistos, 4, ("wiki", "wikivideo"))
@@ -1914,6 +2233,11 @@ def material_de_parte(parte, segundos=30):
             encontradas += buscar_fotos([f"{parte['pais']} {stock}"], vistos, 2, ("video", "foto", "pexels"))
         lista += [{**c, "origen": e} for c in encontradas]
     aprobados = seguras + revisar_fotos(parte, dudosas + lista)
+    for e, grupo in parte.get("grupos", {}).items():
+        if not any(x.get("escena") == e for x in aprobados):
+            bandera = bandera_de_grupo(grupo, vistos)
+            print(f"   {grupo}: ninguna foto sirvió, uso su bandera" if bandera else f"   {grupo}: no hay foto ni bandera libre")
+            aprobados += [{**x, "escena": e} for x in bandera]
     if len(aprobados) < 7 and parte["escenas"]:
         print("Pocas imágenes: busco más")
         mas = buscar_fotos(parte["escenas"], vistos, 3, ("video", "foto"))
@@ -2122,14 +2446,14 @@ def texto_credito(credito):
 
 
 def con_credito(capa, credito, salida):
-    # Arriba a la derecha, porque a la izquierda va el logo
+    # Chiquito y medio transparente, a un lado, solo mientras se ve esa foto (Carlos, 30 de diciembre)
     texto = texto_credito(credito)
     img = Image.open(capa).convert("RGBA")
     d = ImageDraw.Draw(img)
-    f = ImageFont.truetype(ruta_fuente("texto"), 22)
+    f = ImageFont.truetype(ruta_fuente("texto"), 17)
     w = d.textlength(texto, font=f)
-    d.rectangle([ANCHO - 84 - w, 56, ANCHO - 60, 92], fill=(0, 0, 0, 130))
-    d.text((ANCHO - 72 - w, 60), texto, font=f, fill=(255, 255, 255, 230))
+    d.text((ANCHO - 23 - w, 19), texto, font=f, fill=(0, 0, 0, 120))      # sombra, para que se lea sobre fotos claras
+    d.text((ANCHO - 24 - w, 18), texto, font=f, fill=(255, 255, 255, 165))
     img.save(salida)
     return salida
 
@@ -2177,7 +2501,16 @@ def toma_bandera(codigo, salida):
 def bandera_de(parte, salida):
     # La bandera del país de la noticia (Colombia, o el primer país que nombra)
     codigo = "co" if es_colombia(parte["pais"]) else str((parte["banderas"] or [{}])[0].get("codigo") or "")
-    return toma_bandera(codigo, salida) if len(codigo) == 2 else None
+    archivo = toma_bandera(codigo, salida) if len(codigo) == 2 else None
+    if archivo or "dibujar_globo_puntos" not in globals():
+        return archivo
+    # Sin ninguna foto y sin bandera: el globo dorado del noticiero, nunca una pantalla negra
+    img = degradado_h(ANCHO, ALTO, GRAFITO, CARBON).convert("RGBA")
+    globo = Image.new("RGBA", (ANCHO * 2, ALTO * 2), (0, 0, 0, 0))
+    dibujar_globo_puntos(globo, 960, 460, 360, 40, ORO, 2)
+    img.alpha_composite(globo.resize((ANCHO, ALTO), Image.LANCZOS))
+    img.convert("RGB").save(salida, quality=95)
+    return salida
 
 
 def momento_de(nombre, parte, segundo, antes, inicio, largo):
@@ -2246,6 +2579,37 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
                 poner(momento_de(palabra, parte, segundo, antes, inicio, largo) if palabra else None, c)
                 break
     return plan
+
+
+BANDERA_DURA = 2.5       # segundos, como mucho
+
+
+def es_bandera(archivo):
+    return isinstance(archivo, str) and os.path.basename(archivo).startswith("bandera")
+
+
+def banderas_cortas(plan, duraciones, sobran):
+    # La bandera se ve un momento y ya. Lo que le sobra es para otra foto de la noticia; si no quedan, para la imagen de antes
+    nuevo, tiempos, duraciones = {}, [], list(duraciones)
+    for k in range(len(duraciones)):
+        dura = duraciones[k]
+        if es_bandera(plan.get(k)) and dura > BANDERA_DURA + 0.5:
+            resto = dura - BANDERA_DURA
+            if sobran > 0 and resto >= 1.5:
+                nuevo[len(tiempos)] = plan[k]
+                tiempos += [BANDERA_DURA, resto]
+                sobran -= 1
+                continue
+            if tiempos:
+                tiempos[-1] += resto
+                dura = BANDERA_DURA
+            elif k + 1 < len(duraciones):
+                duraciones[k + 1] += resto      # abre la noticia: la siguiente entra antes
+                dura = BANDERA_DURA
+        if k in plan:
+            nuevo[len(tiempos)] = plan[k]
+        tiempos.append(dura)
+    return nuevo, tiempos
 
 
 def al_nombrarse(plan, momentos, cantidad, largo):
@@ -2790,7 +3154,7 @@ def tarjeta_suscribete(nombre):
             pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip((40, 40, 44), AZUL_NOCHE))
     img = pequeno.resize((ANCHO * k, ALTO * k), Image.BICUBIC)
     d = ImageDraw.Draw(img)
-    d.text((960 * k, 300 * k), "Si quieres seguir informado", font=ImageFont.truetype(ruta_fuente("titular"), 68 * k), fill=BLANCO, anchor="mm")
+    d.text((960 * k, 300 * k), "Búho Noticias, todos los días", font=ImageFont.truetype(ruta_fuente("titular"), 68 * k), fill=BLANCO, anchor="mm")
     d.rectangle([870 * k, 372 * k, 1050 * k, 377 * k], fill=ROJO)
     f = ImageFont.truetype(ruta_fuente("texto"), 38 * k)
     for n, (x, texto) in enumerate(zip(LUGARES_CIERRE, ("Me gusta", "Suscríbete", "Campanita", "Comentarios"))):
@@ -2966,7 +3330,8 @@ def icono(seccion, t):
     return icono_globo(t)
 
 
-def hacer_cortinilla(numero, imagen, cuadros, seccion="general"):
+def hacer_cortinilla(numero, imagen, cuadros, seccion="general", entra=True):
+    # entra: aparece desde negro. La del saludo no, porque el búho se convierte en ella
     salida = f"toma_{numero:03d}.mp4"
     fondo = fondo_de(seccion)
     if fondo:
@@ -2996,8 +3361,8 @@ def hacer_cortinilla(numero, imagen, cuadros, seccion="general"):
         cuadro.alpha_composite(icono(seccion, i / FPS))
         cuadro.convert("RGB").save(f"{carpeta}/{i:04d}.jpg", quality=92)
     f = max(1, min(10, cuadros // 3))
-    filtro = (f"[0:v]scale={ANCHO}:{ALTO},setsar=1,format=yuv420p,"
-              f"fade=t=in:s=0:n={f},fade=t=out:s={max(0, cuadros - f)}:n={f}[v]")
+    filtro = (f"[0:v]scale={ANCHO}:{ALTO},setsar=1,format=yuv420p," + (f"fade=t=in:s=0:n={f}," if entra else "") +
+              f"fade=t=out:s={max(0, cuadros - f)}:n={f}[v]")
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS),
                     "-i", f"{carpeta}/%04d.jpg", "-filter_complex", filtro,
                     "-map", "[v]", "-an", "-frames:v", str(cuadros), "-r", str(FPS),
@@ -3034,6 +3399,17 @@ def cara_completa(archivo, nombre, ancho, alto):
         return archivo
 
 
+def movimiento(numero, archivo, cuadros):
+    # Las fotos no se mueven todas igual: se acercan, se alejan o van de lado, por turnos. Las caras, los mapas y las banderas, solo acercándose
+    centro = "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+    if re.match(r"cara_|mapa_|bandera_", os.path.basename(str(archivo))):
+        return f"z='1+0.08*on/{cuadros}':{centro}"
+    return (f"z='1+0.14*on/{cuadros}':{centro}",
+            f"z='1.12':x='(iw-iw/zoom)*on/{cuadros}':y='ih/2-(ih/zoom/2)'",
+            f"z='1.14-0.14*on/{cuadros}':{centro}",
+            f"z='1.12':x='(iw-iw/zoom)*(1-on/{cuadros})':y='ih/2-(ih/zoom/2)'")[numero % 4]
+
+
 def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_suave=False):
     salida = f"toma_{numero:03d}.mp4"
     n = max(1, min(12, cuadros // 3))
@@ -3053,7 +3429,7 @@ def hacer_toma(numero, tipo, archivo, cuadros, capa, entra_suave=False, sale_sua
         # Se agranda mucho antes del acercamiento para que el movimiento sea suave y no vibre
         filtro = (f"[0:v]scale=4800:2700:force_original_aspect_ratio=increase:flags=bicubic,"
                   f"crop=4800:2700:(iw-4800)/2:(ih-2700)/4,"
-                  f"zoompan=z='1+0.08*on/{cuadros}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                  f"zoompan={movimiento(numero, archivo, cuadros)}"
                   f":d=1:s={ANCHO}x{ALTO}:fps={FPS},setsar=1[b];" + final)
     else:
         entrada = ["-f", "lavfi", "-i", f"color=c=0x090b10:s={ANCHO}x{ALTO}:r={FPS}"]
@@ -3172,7 +3548,7 @@ def hacer_comienzo(numero, partes, materiales, fecha, segundos, segundo):
     else:
         marcas = [total]
     cortinilla("Búho Noticias", fecha, "comienzo.png", "nacional")
-    tomas = [hacer_cortinilla(numero, "comienzo.png", marcas[0], "nacional")]
+    tomas = [hacer_cortinilla(numero, "comienzo.png", marcas[0], "nacional", entra=not BUHO_DEL_COMIENZO)]
     tomadas = set()
     for i, titular in enumerate(titulares):
         cual = en_pantalla[i] if en_pantalla else noticia_del_titular(titular, partes, tomadas)
@@ -3757,13 +4133,32 @@ def guardar_descripcion(partes, fecha):
 # así no hay que volver a armar el video y no se puede congelar. Para apagarlos: False
 PONER_BUHOS = True
 LETRERO_CON_SECCION = False     # el letrero de abajo dice la sección (nacional, internacional, economía...)
-BUHO_DEL_COMIENZO = False      # Carlos lo quitó el 22 de diciembre; el del final se queda
+BUHO_DEL_COMIENZO = True       # cortico y con transición suave, en los dos (Carlos, 30 de diciembre)
+
+
+def buho_suave(buho, primera):
+    # El búho se acerca y se va convirtiendo, sin corte ni pantalla negra, en la primera imagen del saludo
+    try:
+        largo, cruce = duracion("toma_intro.mp4"), 0.6
+        cuadros = round(largo * FPS)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", primera, "-frames:v", "1", "primer_cuadro.png"], check=True, timeout=60)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", "1.0", "-i", "intro.mp4", "-loop", "1", "-framerate", str(FPS), "-i", "primer_cuadro.png",
+                        "-filter_complex",
+                        f"[0:v]fps={FPS},scale=3840:2160:flags=bicubic,setsar=1,zoompan=z='1+0.30*pow(on/{cuadros},2)':x='iw/2-(iw/zoom/2)':y='ih*0.42-(ih/zoom*0.42)'"
+                        f":d=1:s={ANCHO}x{ALTO}:fps={FPS},fade=t=in:st=0:d=0.2,format=gbrp[a];[1:v]scale={ANCHO}:{ALTO},setsar=1,format=gbrp,trim=duration={largo:.3f}[b];"
+                        f"[a][b]xfade=transition=fade:duration={cruce}:offset={largo - cruce:.3f},format=yuv420p[v]",
+                        "-map", "[v]", "-an", "-frames:v", str(cuadros), "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "toma_buho.mp4"],
+                       check=True, timeout=240)
+        if duracion("toma_buho.mp4") > largo - 0.1:
+            os.replace("toma_buho.mp4", buho)
+    except Exception as error:
+        print("El búho queda con su entrada normal:", type(error).__name__, str(error)[:150])
 
 
 def entrada_y_cierre(tomas, audios):
     # (archivo, desde, cuánto dura)
     listas = {}
-    for nombre, desde, largo in (("intro", 1.0, 2.0), ("cierre", 0.0, 3.0)):
+    for nombre, desde, largo in (("intro", 1.0, 1.6), ("cierre", 0.0, 2.0)):
         if nombre == "intro" and not BUHO_DEL_COMIENZO:
             continue
         try:
@@ -3783,6 +4178,7 @@ def entrada_y_cierre(tomas, audios):
         except Exception as error:
             print("Sigo sin", nombre, type(error).__name__, str(error)[:150])
     if "intro" in listas:
+        buho_suave(listas["intro"][0], tomas[0])
         tomas, audios = [listas["intro"][0]] + tomas, [listas["intro"][1]] + audios
     if "cierre" in listas:
         tomas, audios = tomas + [listas["cierre"][0]], audios + [listas["cierre"][1]]
@@ -3885,6 +4281,14 @@ def principal():
         # Tantas tomas como imágenes distintas haya: ninguna se repite
         nuevas = len({(c["tipo"], c["id"]) for c in aprobados if (c["tipo"], c["id"]) not in usados})
         nuevas += (len(parte["lugar"].split(",")) > 1) + len(parte["banderas"])
+        # Cuando ella empieza la despedida, sale la pantalla de "suscríbete": las fotos de la última noticia van solo hasta ahí
+        largo_despedida = 0
+        if parte.get("sin_despedida") and not parte.get("palabra"):
+            n1, n2 = len(palabras_de(parte["sin_despedida"])), len(palabras_de(parte["texto"]))
+            desde_n = sum(len(palabras_de(p["texto"])) for p in partes[:indice])
+            primero = segundo(desde_n + n1) - cortes[indice] if segundo else largo * n1 / n2
+            if 1 < primero < largo - 1:
+                largo, largo_despedida = primero, largo - primero
         cantidad = max(1, min(round(largo / SEGUNDOS_POR_TOMA), max(nuevas, math.ceil(largo / 8))))
         duraciones = None
         if parte.get("palabra"):
@@ -3909,6 +4313,12 @@ def principal():
                     duraciones, cantidad = a_tiempo, len(a_tiempo)
             except Exception as error:
                 print("Dejo las tomas parejas en", parte["titulo"], type(error).__name__, str(error)[:100])
+        if not parte.get("palabra"):
+            puestas = {id(x) for x in plan.values()}
+            sobran = len({(x["tipo"], x["id"]) for x in aprobados if id(x) not in puestas and not x.get("persona") and (x["tipo"], x["id"]) not in usados})
+            sobran -= len(duraciones or range(cantidad)) - len(plan)      # las que ya tienen puesto
+            plan, duraciones = banderas_cortas(plan, duraciones or [largo / cantidad] * cantidad, sobran)
+            cantidad = len(duraciones)
         anterior, por_armar = None, []
         bandera_puesta = any(isinstance(x, str) and "bandera" in x for x in plan.values())
         planeadas = {id(c) for c in plan.values() if isinstance(c, dict)}
@@ -3953,8 +4363,15 @@ def principal():
                 if not archivo and anterior:
                     # No hay más fotos: la anterior se queda más tiempo, en vez de repetir una o poner un letrero
                     print(f"Toma {numero}: no quedan fotos nuevas, la anterior dura más")
-                    anterior["cuadros"] += cuadros
-                    registros[indice][-1]["cuadros"] = anterior["cuadros"]
+                    if es_bandera(anterior["archivo"]) and len(por_armar) > 1:
+                        # La que se alarga es la imagen de antes, nunca la bandera, que entra un poco después
+                        previa = por_armar[-2][0]
+                        previa["cuadros"] += cuadros
+                        registros[indice][-2]["cuadros"] = previa["cuadros"]
+                        por_armar[-1] = (anterior, por_armar[-1][1] + cuadros / FPS)
+                    else:
+                        anterior["cuadros"] += cuadros
+                        registros[indice][-1]["cuadros"] = anterior["cuadros"]
                     anterior["sale_suave"] = k == cantidad - 1 and indice < ultima
                     continue
             quien = plan[k].get("persona") if isinstance(plan.get(k), dict) else ""
@@ -3980,6 +4397,11 @@ def principal():
                 poner_cinta(tomas[-1], desde, toma["cuadros"], largo_cinta)
             if indice in avisos:
                 poner_aviso(tomas[-1], toma["cuadros"], desde, *avisos[indice])
+        if largo_despedida:
+            inicio = round(tiempo * FPS)
+            tiempo += largo_despedida
+            tomas.append(hacer_cortinilla(numero, tarjeta_suscribete("suscribete.jpg"), max(1, round(tiempo * FPS) - inicio), "suscribete"))
+            numero += 1
     if PONER_BUHOS:
         tomas, audios = entrada_y_cierre(tomas, audios)
     with open("lista.txt", "w") as lista:

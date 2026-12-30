@@ -23,7 +23,6 @@ def cambiar(antes, despues, obligatorio=True):
 
 # ---------- Lo que cambia ----------
 cambiar("PUESTO_CENTRAL = 6", "PUESTO_CENTRAL = 7")
-cambiar("BUHO_DEL_COMIENZO = False", "BUHO_DEL_COMIENZO = True")
 # ---------- Palabras y reglas: noticias del mundo ----------
 cambiar("un noticiero colombiano", "un noticiero internacional en español")
 cambiar('("Colombia" para el saludo, la despedida y toda noticia nacional)', '("World" para el saludo y la despedida)')
@@ -33,8 +32,8 @@ cambiar("TODOS los países que nombra el párrafo distintos de Colombia, máximo
 cambiar('str(p.get("pais") or "Colombia")', 'str(p.get("pais") or "World")')
 cambiar('cortinilla("Búho Noticias", fecha, "comienzo.png", "nacional")',
         'cortinilla("Búho Noticias Internacional", fecha, "comienzo.png", "internacional")')
-cambiar('hacer_cortinilla(numero, "comienzo.png", marcas[0], "nacional")',
-        'hacer_cortinilla(numero, "comienzo.png", marcas[0], "internacional")')
+cambiar('hacer_cortinilla(numero, "comienzo.png", marcas[0], "nacional", ',
+        'hacer_cortinilla(numero, "comienzo.png", marcas[0], "internacional", ')
 cambiar('not bandera_puesta and (es_colombia(parte["pais"]) or not anterior)', '(not anterior or (not bandera_puesta and parte["banderas"]))')
 cambiar("Búho Noticias Nacional", "Búho Noticias Internacional")
 cambiar("#Noticias #Colombia #BuhoNoticias", "#Noticias #Mundo #BuhoNoticias")
@@ -47,9 +46,17 @@ with open("grafica.py", encoding="utf-8") as _f:
 _groq_original, _del_lugar_original = preguntar_groq, es_del_lugar
 
 
+fotos_con_groq = 0
+MAXIMO_FOTOS_CON_GROQ = 16      # el cupo del día es uno solo para los dos noticieros: se deja de sobra para el nacional
+
+
 def preguntar_groq(contenido, *a, **k):
-    # El cupo de Groq para mirar fotos es uno solo y lo necesita el nacional de las 7: aquí las revisa CLIP
-    return None if isinstance(contenido, list) else _groq_original(contenido, *a, **k)
+    global fotos_con_groq
+    if isinstance(contenido, list):
+        fotos_con_groq += 1
+        if fotos_con_groq > MAXIMO_FOTOS_CON_GROQ:
+            return None      # de ahí en adelante las revisa CLIP
+    return _groq_original(contenido, *a, **k)
 
 
 def es_del_lugar(c, parte):

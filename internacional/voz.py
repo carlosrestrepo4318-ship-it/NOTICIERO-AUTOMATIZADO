@@ -5,7 +5,6 @@ os.chdir(os.path.dirname(os.path.abspath(__file__)))
 with open("../voz.py", encoding="utf-8") as _f:
     fuente_voz = _f.read()
 for antes, despues in (("presentadora de noticiero colombiana", "presentadora de noticiero internacional"),
-                       ("periodista colombiano", "periodista internacional"),
                        ("con acento de Bogotá", "con acento latino neutro")):
     if antes not in fuente_voz:
         print("AVISO, no encontré para cambiar:", antes)

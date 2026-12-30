@@ -1,5 +1,6 @@
 # Guion del NOTICIERO INTERNACIONAL: 14 noticias del mundo
 import os
+import sys
 import re
 import math
 import unicodedata
@@ -20,6 +21,8 @@ MUNDO = "&hl=es-419&gl=US&ceid=US:es-419"
 TEMA = "https://news.google.com/rss/headlines/section/topic/"
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.abspath(".."))      # repaso.py está en la carpeta principal
+from repaso import (buscar_central, en_orden, es_de_colombia_en_el_mundo, guardar_central, orden_internacional, una_sola_pregunta)
 
 
 def busqueda(sitios, region=MUNDO):
@@ -57,7 +60,7 @@ def es_repaso(entrada, dias=1):
 
 def es_reciente(entrada, dias=1):
     fecha = entrada.get("published_parsed") or entrada.get("updated_parsed")
-    return bool(fecha) and not es_repaso(entrada, dias) and calendar.timegm(fecha) >= LIMITE - (dias - 1) * 24 * 3600
+    return bool(fecha) and not es_repaso(entrada, dias) and not es_de_colombia_en_el_mundo(entrada.get("title", "") + ".") and calendar.timegm(fecha) >= LIMITE - (dias - 1) * 24 * 3600
 
 # Primero las de 3 horas o menos, luego las de 6; el tope es 12. Las de más de 12 solo entran si a un tema le falta material
 HORAS_FRESCAS, HORAS_IDEAL, HORAS_TOPE = 3, 6, 12
@@ -365,8 +368,7 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 fecha_hoy = f"{DIAS[ahora.weekday()]} {ahora.day} de {MESES[ahora.month - 1]} de {ahora.year}"
 
-DESPEDIDA = ("Si quieres seguir informado, dale me gusta, suscríbete, activa la campanita y déjanos tus comentarios. "
-             "Gracias por acompañarnos. Esto fue todo por hoy. Hasta mañana.")
+DESPEDIDA = ("Dale me gusta, suscríbete y activa la campanita. Esto fue Búho Noticias. Hasta mañana.")
 
 def hacer_prompt(letras):
     return f"""Eres el director de noticias de Búho Noticias Internacional, un noticiero serio en español para el público
@@ -409,6 +411,14 @@ CÓMO SE CUENTA CADA NOTICIA:
 - Cada párrafo habla SOLO de su noticia. Está prohibido anunciar la noticia siguiente u otra que
   viene después: nada de "y más adelante", "en instantes", "a continuación" o "ya regresamos".
 - Varía la forma de empezar de una noticia a otra.
+- QUE NO ABURRA: cuéntala como se la contarías a un amigo, con energía. La primera frase es corta (máximo 14 palabras), con lo más
+  sorprendente, lo más humano o lo que está en juego, y con un verbo de acción. Mal: "El Ministerio de Minas y Energía emitió una circular para
+  restringir el alumbrado". Bien: "Las luces de Navidad se apagarán más temprano en toda Colombia". Mal: "Un estudio realizado por investigadores
+  de una universidad reveló". Bien: "Hay hormigas que curan a sus heridas en plena batalla". Son ejemplos: no los copies.
+- No empieces con "El gobierno de", "Un estudio", "Las autoridades" ni "En el ámbito". Frases de máximo 20 palabras, una idea en cada una.
+  Alterna frases cortas y largas. Nada de lenguaje de oficina ("en el marco de", "con el fin de", "llevar a cabo", "se encuentra en").
+- Trae siempre un detalle que se pueda ver o imaginar (una cifra comparada, una persona, un lugar, un momento), si está en el material.
+- La última frase deja algo: qué viene ahora, qué se decide o qué cambia. Nunca una frase de relleno.
 - El gancho siempre es verdad: nada de exagerar, alarmar ni opinar. Con muertos, heridos o
   tragedias, tono sobrio.
 
@@ -436,8 +446,8 @@ Fórmula 1, baloncesto).
 12: una de medicina o salud.
 13: una de ciencia (descubrimientos, espacio, naturaleza, investigación).
 14: una de tecnología.
-Nada de farándula, espectáculos, horóscopos, ofertas ni consejos. Nada de política ni sucesos internos de Colombia: esas van
-en otro noticiero.
+Nada de farándula, espectáculos, horóscopos, ofertas ni consejos. REGLA QUE NO SE MUEVE NUNCA: aquí no va ninguna noticia de
+Colombia (ni política, ni sucesos, ni economía, ni sus equipos de fútbol). Esas van en otro noticiero.
 De las 7 del mundo, ojalá al menos dos sean de América Latina (Suramérica, Centroamérica, México o el Caribe) y las demás de
 otras regiones, siempre que sean importantes. Una noticia local de un país solo va si le interesa a gente de otros países.
 Parte del material viene en inglés, portugués o francés: cuéntalo en buen español, sin traducir palabra por palabra.
@@ -536,6 +546,12 @@ def escribir_con_gemini(limite):
                 respuesta = r.json()["candidates"][0]
                 texto = "".join(p.get("text", "") for p in respuesta["content"]["parts"] if not p.get("thought")).strip()
                 cuantas = cuantas_noticias(texto)
+                nacionales = [p for p in texto.split("\n") if len(p.strip()) > 120 and "Bienvenidos" not in p and es_de_colombia_en_el_mundo(p)]
+                if nacionales and cortos < 2:
+                    cortos += 1
+                    mejor = mejor if cuantas_noticias(mejor) >= cuantas else texto
+                    print(f"   Trae {len(nacionales)} noticias de Colombia y aquí no van; pruebo otra vez")
+                    continue
                 if "Hasta mañana" in texto[-200:] and (cuantas >= 14 or (cuantas >= NOTICIAS_MINIMAS and cortos >= 2)):
                     return texto, texto
                 cortos += 1
@@ -590,15 +606,14 @@ if guion is None and cuantas_noticias(mejor) >= NOTICIAS_MINIMAS:
     # Llegó casi completo: se le quita el último renglón si quedó cortado y se le pone la despedida
     print("Uso el guion más completo que llegó y le agrego la despedida")
     lineas = [x for x in mejor.split("\n") if x.strip()]
-    if lineas[-1].strip()[-1] not in '.?!"»' or len(lineas[-1]) < 100:
-        lineas.pop()
+    lineas = [x for x in lineas if "Hasta mañana" not in x]      # si quedó cortado el final, repaso.py lo arregla
     guion = "\n\n".join(lineas) + "\n\n" + DESPEDIDA
 if guion is None:
     raise SystemExit(f"No hay noticiero: Google y Groq están saturados y solo llegaron {cuantas_noticias(mejor)} noticias. Lanzarlo más tarde.")
 
 
 # ---------- Revisión: otra lectura compara el guion con el material antes de grabar la voz ----------
-def revisar_guion(guion):
+def revisar_guion(guion, la_central):
     pregunta = f"""Eres el verificador de datos de un noticiero serio. Hoy es {fecha_hoy}. Abajo están el GUION y el MATERIAL del que salió.
 Revisa cada noticia del guion contra el material y corrige SOLO los errores de hecho. Fíjate sobre todo en:
 - Países y ciudades: que cada ciudad quede en su país (una ciudad ucraniana no es alemana, aunque el medio sea alemán).
@@ -607,7 +622,9 @@ Revisa cada noticia del guion contra el material y corrige SOLO los errores de h
 - Cifras, fechas, quién lo hizo y quién lo dijo.
 - Hechos viejos contados como si fueran de hoy. Si una noticia es vieja, cámbiala por otra del material del mismo tema.
 - Que los 3 titulares del saludo se cuenten después en el guion.
-- Que la pregunta al oyente ("¿Y esto qué significa para usted?" o parecida) y "Coméntenos" estén solo en una noticia, la central.
+- La pregunta al oyente ("¿Y esto qué significa para usted?" o parecida) y "Coméntenos" van solo en la noticia central, que es la que
+  empieza así: "{la_central[:90]}". No la pases a otra.
+- Que cada párrafo termine con su punto.
 Si algo no se puede comprobar en el material, quítalo de la frase. No agregues datos nuevos. No cambies el estilo, ni el orden, ni lo que
 está bien. Deja el mismo número de párrafos, el mismo saludo y la misma despedida, palabra por palabra.
 Devuelve solo un JSON: {{"guion": "el guion completo, con los párrafos separados por dos saltos de línea",
@@ -648,145 +665,21 @@ MATERIAL:
     return guion
 
 
-def acomodar_central(guion, puesto):
-    # El primer titular del saludo es la noticia central: tiene que ir en su puesto, en el centro. La del segundo titular va de primera
-    parrafos = [p.strip() for p in guion.split("\n") if p.strip()]
-    saludo = parrafos[0].split("Estos son los titulares.")[-1]
-    if len(saludo) < 40:
-        # Los titulares pueden venir en renglones aparte
-        return guion
-    titulares_dichos = [t for t in re.split(r"(?<=[.!?])\s+", saludo) if len(t) > 15]
-    puesto += max(0, len(parrafos) - 2 - 14)
-
-    def cual(titular):
-        propias = raices(titular)
-        notas = [(len(propias & raices(parrafos[n])), -n) for n in range(1, min(puesto, len(parrafos) - 2) + 1)]
-        mejor = max(notas, default=(0, 0))
-        return -mejor[1] if mejor[0] >= 3 else None
-
-    for titular, destino in zip(titulares_dichos[:2], (puesto, 1)):
-        n = cual(titular)
-        if n and n != destino and destino < len(parrafos) - 1:
-            print(f"Orden: la noticia {n} pasa al puesto {destino}:", titular[:80])
-            parrafos[n], parrafos[destino] = parrafos[destino], parrafos[n]
-    return "\n\n".join(parrafos)
+# Corto: el búho, el saludo y de una las noticias (Carlos, 30 de diciembre)
+SALUDO_AL_AIRE = (f"{saludo}. Bienvenidos a Búho Noticias Internacional. Hoy es {fecha_hoy.rsplit(' de ', 1)[0]}, "
+                  "y estas son las noticias más importantes.")
 
 
-SALUDO_AL_AIRE = (f"{saludo}. Bienvenidos a Búho Noticias Internacional. Hoy es {fecha_hoy}, "
-                  "y estas son las noticias más importantes del mundo en este momento.")
-
-
-def saludo_corto(guion):
-    # Los titulares solo sirven para ordenar: al aire va el saludo y de una la primera noticia
-    parrafos = [p.strip() for p in guion.split("\n") if p.strip()]
-    while len(parrafos) > 16 and len(parrafos[1]) < 130:
-        parrafos.pop(1)     # titulares que llegaron en renglones aparte
-    parrafos[0] = SALUDO_AL_AIRE
-    # Palabras sueltas o renglones cortados ("En"): ella los leería, así que se quitan
-    sueltos = [p for p in parrafos[1:-1] if len(p) < 40 or p[-1] not in '.?!"»”)']
-    if sueltos:
-        print("Quito renglones cortados del guion:", sueltos)
-        parrafos = [p for p in parrafos if p not in sueltos]
-    return "\n\n".join(parrafos)
-
-
-guion = saludo_corto(acomodar_central(revisar_guion(guion), 7))
-
-# ---------- La palabra del día: con una cita de un gran libro. Todas se comprobaron en el libro original ----------
-# (las de libros en otro idioma son traducción propia). Cambia cada día y tarda más de dos meses en repetirse
-LIBROS = {"Q": "Como escribió Miguel de Cervantes, en Don Quijote de la Mancha",
-          "PR": "Como dice la Biblia, en Proverbios", "EC": "Como dice la Biblia, en Eclesiastés",
-          "SA": "Como dice la Biblia, en Salmos", "RO": "Como dice la Biblia, en Romanos",
-          "MT": "Como dice la Biblia, en San Mateo",
-          "TAO": "Como escribió Lao Tse, en el Tao Te King", "W": "Como escribió Henry David Thoreau, en Walden",
-          "A": "Como escribió James Allen, en Como un hombre piensa",
-          "MC": "Como escribió Alejandro Dumas, en El conde de Montecristo",
-          "M": "Como escribió Louisa May Alcott, en Mujercitas", "F": "Como escribió Benjamin Franklin, en su Autobiografía",
-          "MA": "Como escribió Marco Aurelio, en Meditaciones",
-          "S": "Como escribió Adam Smith, en La riqueza de las naciones",
-          "FW": "Como escribió Benjamin Franklin, en El camino a la riqueza",
-          "B": "Como escribió Francis Bacon, en sus Ensayos", "E": "Como escribió Ralph Waldo Emerson, en La conducta de la vida",
-          "PB": "Como escribió Phineas Barnum, en El arte de hacer dinero",
-          "RC": "Como escribió Russell Conwell, en Acres de diamantes",
-          "LC": "Como dice la Biblia, en San Lucas", "EP": "Como escribió Epicteto, en sus Máximas",
-          "AR": "Como escribió Aristóteles, en su Ética"}
-# De trabajo, dinero y crecimiento económico
-CITAS_ECONOMIA = """prosperidad|FW|Si quieres ser rico, piensa en ahorrar tanto como en ganar
-iniciativa|B|El sabio crea más oportunidades de las que encuentra
-prudencia|S|Lo que es prudencia en el manejo de cada familia, difícilmente puede ser locura en el de un gran reino
-salud|E|La primera riqueza es la salud
-finanzas|PB|El dinero es un excelente sirviente, pero un amo terrible
-reputación|PR|De más estima es la buena fama que las muchas riquezas
-persistencia|FW|Los golpes pequeños derriban grandes robles
-ahorro|S|Lo que una persona ahorra de sus ingresos, lo suma a su capital
-grandeza|RC|Si quieres ser grande, debes comenzar donde estás y con lo que eres
-emprendimiento|PR|La mano de los diligentes enriquece
-previsión|FW|Cuídate de los gastos pequeños: una pequeña fuga hunde un gran barco
-trabajo|S|La propiedad que cada hombre tiene en su propio trabajo es la más sagrada e inviolable
-riqueza|W|Un hombre es rico en proporción a las cosas de las que puede prescindir
-planeación|LC|¿Cuál de vosotros, queriendo edificar una torre, no cuenta primero sentado los gastos?
-entrega|PB|Hagas lo que hagas, hazlo con todas tus fuerzas
-inteligencia|PR|Mejor es adquirir sabiduría que oro preciado
-logro|RC|La grandeza consiste en hacer grandes obras con pocos medios
-presente|FW|Un hoy vale por dos mañanas
-laboriosidad|PR|En toda labor hay fruto
-proceso|EP|Todas las cosas grandes crecen despacio
-lectura|B|La lectura hace al hombre completo; la conversación, ágil; y la escritura, preciso
-hábito|AR|Haciendo lo justo llegamos a ser justos"""
-CITAS = """esfuerzo|Q|No es un hombre más que otro si no hace más que otro
-sueños|W|Si uno avanza con confianza hacia sus sueños, y procura vivir la vida que ha imaginado, encontrará un éxito inesperado
-superación|PR|Siete veces cae el justo, y se torna a levantar
-comienzo|TAO|El viaje de mil millas comenzó con un solo paso
-oportunidad|Q|Donde una puerta se cierra, otra se abre
-visión|A|Sueña sueños altos, y así como sueñes, así llegarás a ser
-gratitud|Q|De gente bien nacida es agradecer los beneficios que reciben
-fortaleza|M|No les temo a las tormentas, porque estoy aprendiendo a navegar mi barco
-unión|EC|Mejores son dos que uno, porque tienen mejor paga de su trabajo
-aprendizaje|Q|El que lee mucho y anda mucho, ve mucho y sabe mucho
-dominio propio|TAO|El que vence a otros es fuerte; el que se vence a sí mismo es poderoso
-bondad|W|La bondad es la única inversión que nunca falla
-diligencia|Q|La diligencia es madre de la buena ventura
-serenidad|PR|La blanda respuesta quita la ira
-confianza|MC|Toda la sabiduría humana se resume en estas dos palabras: confiar y esperar
-responsabilidad|Q|Cada uno es artífice de su ventura
-felicidad|F|La felicidad no nace tanto de los grandes golpes de suerte como de las pequeñas ventajas de cada día
-constancia|SA|Los que sembraron con lágrimas, con regocijo segarán
-crecimiento|TAO|El árbol que llena los brazos nació del brote más pequeño
-libertad|Q|La libertad, Sancho, es uno de los más preciosos dones que a los hombres dieron los cielos
-pensamiento|A|Como piensa, así es; como sigue pensando, así permanece
-amistad|PR|En todo tiempo ama el amigo
-búsqueda|MT|Buscad, y hallaréis; llamad, y se os abrirá
-perseverancia|Q|No hay camino tan llano que no tenga algún tropezón o barranco
-actitud|W|Influir en la calidad del día: esa es la más alta de las artes
-alegría|PR|El corazón alegre produce buena disposición
-esperanza|Q|Más vale buena esperanza que ruin posesión
-calma|A|La calma de la mente es una de las bellas joyas de la sabiduría
-generosidad|RO|No seas vencido de lo malo; mas vence con el bien el mal
-conocimiento|Q|Has de poner los ojos en quien eres, procurando conocerte a ti mismo
-disciplina|F|No pierdas el tiempo; ocúpate siempre en algo útil
-verdad|Q|La verdad adelgaza y no quiebra, y siempre anda sobre la mentira como el aceite sobre el agua
-sabiduría|PR|El que anda con los sabios, sabio será
-optimismo|Q|Habiendo durado mucho el mal, el bien está ya cerca
-sencillez|TAO|El que está contento con lo que tiene es rico
-tiempo|EC|Todo lo que se quiere debajo del cielo tiene su tiempo
-virtud|Q|La virtud vale por sí sola lo que la sangre no vale
-cuidado|PR|Sobre toda cosa guardada, guarda tu corazón, porque de él mana la vida
-valentía|Q|¿Hay encantos que valgan contra la verdadera valentía?"""
-lista_citas, de_economia = [], [x.split("|") for x in CITAS_ECONOMIA.split("\n")]
-for n, x in enumerate(CITAS.split("\n")):
-    # Se alternan: una o dos de crecimiento personal y una de trabajo y economía
-    lista_citas.append(x.split("|"))
-    if de_economia and n % 5 != 1 and n % 5 != 3:
-        lista_citas.append(de_economia.pop(0))
-lista_citas += de_economia
-# Una distinta cada día, en orden. Va 30 puestos adelante del nacional, para que no salga la misma
-primera = [x[0] for x in lista_citas].index("dominio propio")
-# Solo se nombra al autor, sin el libro, para que quede corta (el libro queda anotado en LIBROS)
-palabra, libro, cita = lista_citas[(primera + 30 + ahora.toordinal() - 739972) % len(lista_citas)]
-lineas_guion = [x.strip() for x in guion.split("\n") if x.strip()]
-if len(lineas_guion) > 2:
-    lineas_guion.insert(len(lineas_guion) - 1, f"La palabra del día es {palabra}. {LIBROS[libro].split(', en ')[0]}: {cita}" + ("" if cita[-1] in "?!" else "."))
-    guion = "\n\n".join(lineas_guion)
+# ---------- Último repaso: reglas fijas, en repaso.py ----------
+parrafos = en_orden(guion)
+central = buscar_central(parrafos, raices, 7)
+parrafos = en_orden(revisar_guion("\n\n".join(parrafos), parrafos[central]))
+parrafos, central = orden_internacional(parrafos, central, raices, 7)
+parrafos = una_sola_pregunta(parrafos, central)
+# Los titulares solo sirven para ordenar: al aire va el saludo y de una la primera noticia
+parrafos[0] = SALUDO_AL_AIRE
+guardar_central(parrafos, central)
+guion = "\n\n".join(parrafos)
 
 with open("guion.txt", "w", encoding="utf-8") as f:
     f.write(guion)
