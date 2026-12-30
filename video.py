@@ -2502,9 +2502,13 @@ def bandera_de(parte, salida):
     # La bandera del país de la noticia (Colombia, o el primer país que nombra)
     codigo = "co" if es_colombia(parte["pais"]) else str((parte["banderas"] or [{}])[0].get("codigo") or "")
     archivo = toma_bandera(codigo, salida) if len(codigo) == 2 else None
-    if archivo or "dibujar_globo_puntos" not in globals():
-        return archivo
+    return archivo or globo_dorado(salida)
+
+
+def globo_dorado(salida):
     # Sin ninguna foto y sin bandera: el globo dorado del noticiero, nunca una pantalla negra
+    if "dibujar_globo_puntos" not in globals():
+        return None
     img = degradado_h(ANCHO, ALTO, GRAFITO, CARBON).convert("RGBA")
     globo = Image.new("RGBA", (ANCHO * 2, ALTO * 2), (0, 0, 0, 0))
     dibujar_globo_puntos(globo, 960, 460, 360, 40, ORO, 2)
@@ -4359,6 +4363,9 @@ def principal():
                 if not archivo and not bandera_puesta and (es_colombia(parte["pais"]) or not anterior):
                     bandera_puesta = True
                     archivo = bandera_de(parte, f"bandera_{numero:03d}.jpg")
+                    tipo, credito = "foto" if archivo else "color", ""
+                if not archivo and not anterior:
+                    archivo = globo_dorado(f"bandera_globo_{numero:03d}.jpg")
                     tipo, credito = "foto" if archivo else "color", ""
                 if not archivo and anterior:
                     # No hay más fotos: la anterior se queda más tiempo, en vez de repetir una o poner un letrero
