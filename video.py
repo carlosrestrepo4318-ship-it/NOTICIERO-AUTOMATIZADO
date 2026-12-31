@@ -731,10 +731,23 @@ def es_del_equipo(titulo, equipo):
         return bool(re.search(rf"\b{re.escape(equipo['dicho'])}\b", titulo))
     if equipo.get("otro"):
         return equipo["dicho"] in titulo and bool(re.search(r"\b(?:f1|formula|grand prix|gp|race|racing|team|equipo|20\d\d|tour|cycling|ciclismo|nba|game|match|v|vs)\b", titulo))
+    titulo = titulo.replace("dos santos", " ")      # un apellido, no el Santos
     return any(x in titulo and (" " in x or re.search(DE_FUTBOL, titulo.replace(x, " "))) for x in equipo["prueba"].split(";"))
 
 
 OTRA_CATEGORIA = r"\b(?:women|womens|woman|femenin[oa]|feminin[oa]?|ladies|frauen|girls|u ?\d\d|sub ?\d\d|under|youth|academy|juvenil|reserves|castilla|b team|futsal|basket\w*|baloncesto|logo|escudo|crest|badge|kit|map)\b"
+
+
+def de_otro_club(titulo, equipo):
+    # El nombre del archivo habla de un partido o de un club, y no es el de la noticia
+    if any(x in titulo for x in equipo["prueba"].split(";")) or equipo["dicho"].split()[0] in titulo.split():
+        return False
+    return bool(re.search(r"\b(?:vs?|versus|x|fc|cf|sc)\b", titulo)) or \
+        any(len(x) > 6 and x in titulo for _, _, prueba in EQUIPOS for x in prueba.split(";"))
+
+
+# Fotos que dicen el nombre del equipo pero no son del equipo jugando ni entrenando
+NO_ES_EL_EQUIPO = r"\b(?:after party|party|museum|museo|statue|estatua|store|shop|tienda|mit|office|ticket|boleta|bus)\b"
 
 
 def equipos_de(texto, p):
@@ -804,7 +817,7 @@ def fotos_de_equipo(equipo, vistos, texto):
                 continue
             anios = [int(x) for x in re.findall(r"(?<!\d)(19\d\d|20\d\d)", escrito + " " + str(c.get("fecha") or ""))]
             anios = [x for x in anios if x <= este]
-            if (anios and max(anios) < este - antiguedad) or (not mujeres and re.search(otra, nombre)):
+            if (anios and max(anios) < este - antiguedad) or (not mujeres and re.search(otra, nombre)) or re.search(NO_ES_EL_EQUIPO, nombre):
                 continue
             vistos.add(clave)
             lista.append((-(max(anios) if anios else este - 8), len(lista), {**c, "local": True}))
@@ -818,8 +831,9 @@ def fotos_de_equipo(equipo, vistos, texto):
         nombres = list(dict.fromkeys([x for x in equipo["prueba"].split(";") if len(x) > 4 and not re.search(r"^v |^x | [vx]$", x)][:2] + [buscar]))
         for nombre in nombres:
             agregar(candidatos_wiki_tema(f'intitle:"{nombre}"', nuevas=True))
-        if len(lista) < 8:
-            agregar(candidatos_wiki_tema(f'deepcat:"{buscar}"', nuevas=True), probado=True)
+        # Solo la carpeta del equipo y no las de adentro: ahí están sus exjugadores con el uniforme de otros clubes (salió el Zenit por el América)
+        carpeta = candidatos_wiki_tema(f'incategory:"{buscar}"', nuevas=True)
+        agregar([c for c in carpeta if not de_otro_club(" ".join(palabras_de(str(c["id"]).split(":", 1)[-1])), equipo)], probado=True)
         for termino in (f"{buscar} {este}", f"{buscar} {este - 1}", f"{buscar} players match", f"{buscar} fans supporters", f"hinchas {buscar}"):
             if len(lista) >= 14:
                 break
@@ -1362,10 +1376,15 @@ def candidatos_wiki(termino, nuevas=False, dibujo=False):
             "gsrsearch": f"filetype:{'drawing' if dibujo else 'bitmap'} {termino}", "gsrnamespace": 6, "gsrlimit": 50 if nuevas else 25,
             **({"gsrsort": "create_timestamp_desc"} if nuevas else {}),
             "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920}
+        directa = termino.startswith("incategory:")
+        if directa:
+            # Solo lo que está guardado en esa carpeta, sin pasar por el buscador (que se mantiene ocupado)
+            parametros = {**{k: v for k, v in parametros.items() if not k.startswith("gsr")}, "generator": "categorymembers",
+                          "gcmtitle": carpeta_wiki(termino), "gcmtype": "file", "gcmlimit": 50, "gcmsort": "timestamp", "gcmdir": "desc"}
         r = pedir_wiki(WIKI, parametros)
         if r.status_code == 200:
             datos = r.json()
-            if datos.get("error"):
+            if datos.get("error") and not directa:
                 # Ya se insistió varias veces: se busca en la carpeta que tiene ese nombre
                 fallo = True
                 parametros = {**{k: v for k, v in parametros.items() if not k.startswith("gsr")}, "generator": "categorymembers",
@@ -2153,6 +2172,13 @@ def fotos_de_persona(nombre, pista, cargo=""):
     if lista:
         return [{**c, "persona": nombre} for c in lista]
     lista = foto_de_wikipedia(nombre, pista)
+    # Hay pueblos y estaciones que se llaman como una persona: por el técnico Lucas González salió una iglesia
+    if re.search(r"\b(?:es|fue|is|was|e|est|ist) (?:una?|la|el|the|an?|uma?|une?|eine?) (?:\w+ ){0,3}?(?:localidad|municipio|comuna|pueblo|ciudad|distrito|barrio|estacion|aldea|"
+                 r"parroquia|corregimiento|vereda|calle|escuela|town|village|municipality|city|station|district|neighborhood)\b", sin_tildes(quien_es.get(nombre, ""))[:300]) or \
+            any(re.search(r"\b(?:parroquia|iglesia|capilla|catedral|templo|church|plaza|calle|estacion|station|mapa|map|escudo)\b", " ".join(palabras_de(str(c["id"])))) for c in lista):
+        print(f"   OJO: el {nombre} de Wikipedia no es una persona, no uso esa foto:", [str(c["id"])[:60] for c in lista])
+        lista = []
+        quien_es.pop(nombre, None)
     # Primero manda el cargo que dice la noticia; la pista de la IA solo si no hay cargo
     if es_otra_persona(nombre, cargo if oficios_en(cargo) else f"{cargo} {pista}"):
         print(f"   OJO: el {nombre} de Wikipedia es otra persona ({quien_es[nombre][:90]}...): no uso esas fotos")
@@ -2757,7 +2783,7 @@ def material_de_toma(numero, aprobados, parte, k):
     if not (parte.get("equipos") or [{"empresa": True}])[0].get("empresa"):
         aprobados = sorted(aprobados, key=lambda c: not c.get("equipo"))
         for c in aprobados:
-            if c.get("equipo") and (c["tipo"], c["id"]) not in usados:
+            if c.get("equipo") and (c["tipo"], c["id"]) not in usados and (parte["equipos"][c.get("origen") or 0]).get("buscar") not in LIGAS:
                 archivo = bajar(numero, c)
                 if archivo:
                     print(f"Toma {numero}: {c['tipo']} del equipo | {str(c['id'])[:70]}")
