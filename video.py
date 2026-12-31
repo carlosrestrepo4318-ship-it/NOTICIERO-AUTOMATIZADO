@@ -820,8 +820,9 @@ def fotos_de_equipo(equipo, vistos, texto):
             del_nombre = [int(x) for x in re.findall(r"(?<!\d)(1[89]\d\d|20\d\d)(?!\d)", escrito) if int(x) <= este]
             if del_nombre and max(del_nombre) < este - antiguedad:
                 continue      # "Santos FC 1912" es de 1912 aunque la hayan subido ayer
-            if (anios and max(anios) < este - antiguedad) or (not mujeres and re.search(otra, nombre)) or re.search(NO_ES_EL_EQUIPO, nombre):
-                continue
+            if (anios and max(anios) < este - antiguedad) or (not mujeres and re.search(otra, nombre)) or re.search(NO_ES_EL_EQUIPO, nombre) or \
+                    (re.search(r"\bcropped\b", nombre) and re.search(r"\b(?:vs?|versus|\d x \d)\b", nombre)):
+                continue      # de un partido recortado no se sabe si quedó el rival (por el Santos salió uno del Corinthians)
             vistos.add(clave)
             lista.append((-(max(anios) if anios else este - 8), len(lista), {**c, "local": True}))
 
@@ -2011,6 +2012,36 @@ def mosaico(imagenes):
     return salida.getvalue()
 
 
+PAISES_ESCRITOS = {"colombia": "colombia", "brasil": "brasil", "brazil": "brasil", "argentina": "argentina", "england": "inglaterra", "inglaterra": "inglaterra", "spain": "espana",
+                   "espana": "espana", "france": "francia", "francia": "francia", "germany": "alemania", "deutschland": "alemania", "alemania": "alemania", "italy": "italia",
+                   "italia": "italia", "portugal": "portugal", "mexico": "mexico", "chile": "chile", "peru": "peru", "ecuador": "ecuador", "venezuela": "venezuela",
+                   "uruguay": "uruguay", "paraguay": "paraguay", "bolivia": "bolivia", "cuba": "cuba", "russia": "rusia", "rusia": "rusia", "ukraine": "ucrania",
+                   "ucrania": "ucrania", "china": "china", "japan": "japon", "japon": "japon", "india": "india", "iran": "iran", "israel": "israel", "poland": "polonia",
+                   "turkey": "turquia", "turquia": "turquia", "canada": "canada", "australia": "australia", "iceland": "islandia", "indonesia": "indonesia"}
+
+
+def ajena_por_escrito(c, parte):
+    # Lo que está escrito en la foto (nombre del archivo o etiquetas) dice que es de otra cosa. Devuelve por qué, o vacío si no
+    if c.get("persona") or c.get("equipo") or c.get("grupo"):
+        return ""
+    de_archivo = str(c["id"]).startswith(("wiki", "openverse"))
+    escrito = " ".join(palabras_de((str(c["id"]).split(":", 1)[-1] + " " + str(c.get("credito", "")).split(" - ")[0]) if de_archivo else str(c.get("tags") or "")))
+    noticia = " ".join(palabras_de(f"{parte['titulo']} {parte['texto']} {parte.get('pais', '')} {parte.get('lugar', '')} " + " ".join(parte.get("escenas") or [])))
+    suyos = {v for k, v in PAISES_ESCRITOS.items() if re.search(rf"\b{k}\b", noticia)}
+    escritos = {v for k, v in PAISES_ESCRITOS.items() if re.search(rf"\b{k}\b", escrito)}
+    deporte = bool(parte.get("equipos")) and not parte["equipos"][0].get("empresa")
+    if escritos and not escritos & suyos:
+        return "de otro país"
+    if deporte and not de_archivo and escritos - suyos:
+        return "de otro país"         # los balones con la bandera de Inglaterra en una noticia del América
+    if deporte and de_archivo and re.search(r"\b(?:united|city|fc|cf|sc|vs?|versus)\b|\b\d x \d\b", escrito) and not any(es_del_equipo(escrito, e) for e in parte["equipos"]):
+        return "de otro equipo"
+    if re.search(r"\b(?:misil(?:es)?|bombardeos?|guerra|explosion(?:es)?)\b", noticia) and not re.search(r"\b(?:nasa|espacial|astronautas?|transbordador)\b", noticia) and \
+            re.search(r"\b(?:shuttle|nasa|space|spaceship|astronaut|cape canaveral|cartoon|animation|animated|spacex|falcon)\b", escrito):
+        return "de cohetes espaciales"
+    return ""
+
+
 FAMOSOS = ("uribe", "petro ", "gustavo petro", "ivan duque", "juan manuel santos", "ernesto samper", "pastrana", "cesar gaviria", "trump", "biden", "obama", "putin",
            "maduro", "hugo chavez", "fidel castro", "zelensk", "milei", "bukele", "bolsonaro", "lula ", "netanyahu", "macron", "pablo escobar")
 
@@ -2069,6 +2100,10 @@ def revisar_fotos(parte, lista):
     if fuera:
         print("   Personas que la noticia no nombra, fuera:", [str(c["id"])[:60] for c in fuera])
         lista = [c for c in lista if not any(c is x for x in fuera)]
+    fuera = [(c, motivo) for c in lista for motivo in [ajena_por_escrito(c, parte)] if motivo]
+    if fuera:
+        print("   Por lo que dice la foto, fuera:", [f"{str(c['id'])[:45]} ({motivo})" for c, motivo in fuera])
+        lista = [c for c in lista if not any(c is x for x, _ in fuera)]
     validos, miniaturas = [], []
     with ThreadPoolExecutor(6) as grupo_bajadas:  # varias a la vez, para no demorarse
         bajadas = list(grupo_bajadas.map(miniatura, lista))
@@ -2410,6 +2445,12 @@ ultimo_credito = ""
 def foto_sirve(archivo):
     try:
         with Image.open(archivo) as foto:
+            foto = ImageOps.exif_transpose(foto)      # las del celular vienen acostadas: Zelenski salió de lado
+            if foto.mode in ("RGBA", "LA", "PA") or "transparency" in foto.info:
+                # Recortada sin fondo: al volverla JPG salían rayas de colores
+                foto = foto.convert("RGBA")
+                fondo = Image.new("RGBA", foto.size, (*AZUL_TINTA, 255))
+                foto = Image.alpha_composite(fondo, foto)
             foto.convert("RGB").save(archivo, "JPEG", quality=93)
         return True
     except Exception:
@@ -2516,10 +2557,11 @@ def crear_mapa(lugar, nombre, letrero=True):
         w = max(d.textlength(titulo, font=f1), d.textlength(resto, font=f2)) + 60
         x = 1040 if 1040 + w < 1880 else 1880 - w
         if letrero:
-            d.rectangle([x, 390, x + w, 520], fill=(*AZUL_NOCHE, 235))
-            d.rectangle([x, 390, x + 8, 520], fill=ROJO)
-            d.text((x + 30, 396), titulo, font=f1, fill=BLANCO)
-            d.text((x + 32, 470), resto, font=f2, fill=GRIS_CLARO)
+            y = 560 if x + w > 1400 else 390      # si es largo va debajo del punto: arriba lo tapaba el recuadro del país
+            d.rectangle([x, y, x + w, y + 130], fill=(*AZUL_NOCHE, 235))
+            d.rectangle([x, y, x + 8, y + 130], fill=ROJO)
+            d.text((x + 30, y + 6), titulo, font=f1, fill=BLANCO)
+            d.text((x + 32, y + 80), resto, font=f2, fill=GRIS_CLARO)
         pais = buscar_lugar(partes_lugar[-1]) if letrero else None
         if pais and z > 5 and letrero:
             zp = max(2, min(6, int(math.log2(360 / max(pais[2], 1) * 400 / 256))))
@@ -2719,6 +2761,11 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
             break
         for c in aprobados:
             if c.get("escena") == e and not c.get("persona") and (c["tipo"], c["id"]) not in usados:
+                if apartados and not c.get("local"):
+                    # En deportes, antes que un estadio o unos balones de cualquier parte, otra foto de los equipos de la noticia
+                    c = next((x for x in aprobados if x.get("equipo") and not x.get("persona") and (x["tipo"], x["id"]) not in usados
+                              and not any(x is y for y in plan.values()) and isinstance(x.get("origen"), int)
+                              and parte["equipos"][x["origen"]].get("buscar") not in LIGAS), c)
                 poner(momento_de(palabra, parte, segundo, antes, inicio, largo) if palabra else None, c)
                 break
     return plan
@@ -2823,7 +2870,7 @@ def material_de_toma(numero, aprobados, parte, k):
 
 
 # ---------------- GRÁFICA DEL NOTICIERO ----------------
-from PIL import ImageFilter
+from PIL import ImageFilter, ImageOps
 
 ROJO = (164, 124, 44)
 ROJO_OSCURO = (112, 82, 26)
