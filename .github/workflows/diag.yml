@@ -1,4 +1,4 @@
-name: revision corta de fotos
+name: prueba con hoja de imagenes
 on:
   push:
     branches: [arreglo-fotos-equipos]
@@ -7,22 +7,34 @@ permissions:
   contents: read
   actions: read
 jobs:
-  mirar:
+  probar:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with: {python-version: "3.12"}
       - run: pip install -q feedparser requests pillow && sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
-      - name: hoja del video
-        env: {GH_TOKEN: "${{ github.token }}"}
+      - env: {GH_TOKEN: "${{ github.token }}"}
         run: |
-          ID=$(cat diag/corrida.txt)
-          if [ -n "$ID" ]; then
-            gh run download $ID -R ${{ github.repository }} -n noticiero -D ant
-            ffmpeg -loglevel error -i ant/noticiero.mp4 -vf "fps=1/4,scale=300:-2,drawtext=text='%{pts\:hms}':fontsize=22:fontcolor=yellow:box=1:boxcolor=black,tile=6x9" -q:v 6 hoja_%02d.jpg
-            for f in hoja_*.jpg; do echo "IMG $f"; base64 -w 4000 $f | sed 's/^/B64 /'; done
-          fi
-      - name: equipos
-        run: python -u diag/tam.py
+          gh run download $(cat diag/corrida.txt) -R ${{ github.repository }} -n noticiero -D ant
+          cp ant/guion.txt ant/noticiero.mp3 .
+      - name: armar el video (sin Groq, para no gastar el cupo del de mañana)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          GROQ_API_KEY: ""
+        run: python -u video.py
+      - uses: actions/upload-artifact@v5
+        with:
+          name: noticiero
+          path: |
+            noticiero.mp4
+            guion.txt
+            noticiero.mp3
+            miniatura.jpg
+      - name: hojas
+        run: |
+          ffmpeg -loglevel error -i noticiero.mp4 -vf "fps=1/3,scale=380:-2,drawtext=text='%{pts\:hms}':fontsize=20:fontcolor=yellow:box=1:boxcolor=black,tile=5x8" -fps_mode passthrough -q:v 6 hoja_%02d.jpg
+          for f in hoja_*.jpg; do echo "IMG $f"; base64 -w 4000 $f | sed 's/^/B64 /'; done

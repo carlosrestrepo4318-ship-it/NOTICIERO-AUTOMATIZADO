@@ -735,7 +735,7 @@ def es_del_equipo(titulo, equipo):
     return any(x in titulo and (" " in x or re.search(DE_FUTBOL, titulo.replace(x, " "))) for x in equipo["prueba"].split(";"))
 
 
-OTRA_CATEGORIA = r"\b(?:women|womens|woman|femenin[oa]|feminin[oa]?|ladies|frauen|girls|u ?\d\d|sub ?\d\d|under|youth|academy|juvenil|reserves|castilla|b team|futsal|basket\w*|baloncesto|logo|escudo|crest|badge|kit|map)\b"
+OTRA_CATEGORIA = r"\b(?:women|womens|woman|uwcl|wsl|nwsl|eds|femenin[oa]|feminin[oa]?|ladies|frauen|girls|u ?\d\d|sub ?\d\d|under|youth|academy|juvenil|reserves|castilla|b team|futsal|basket\w*|baloncesto|logo|escudo|crest|badge|kit|map)\b"
 
 
 def de_otro_club(titulo, equipo):
@@ -747,7 +747,7 @@ def de_otro_club(titulo, equipo):
 
 
 # Fotos que dicen el nombre del equipo pero no son del equipo jugando ni entrenando
-NO_ES_EL_EQUIPO = r"\b(?:after party|party|museum|museo|statue|estatua|store|shop|tienda|mit|office|ticket|boleta|bus)\b"
+NO_ES_EL_EQUIPO = r"\b(?:after party|party|museum|museo|statue|estatua|store|shop|tienda|mit|office|ticket|boleta|bus|transport|bandera|flag|camisetas?|iglesia|church|dressing room|tunnel|vacio|empty|contra|historia|de paraguay|de montevideo|uru|uruguay)\b"
 
 
 def equipos_de(texto, p):
@@ -817,6 +817,9 @@ def fotos_de_equipo(equipo, vistos, texto):
                 continue
             anios = [int(x) for x in re.findall(r"(?<!\d)(19\d\d|20\d\d)", escrito + " " + str(c.get("fecha") or ""))]
             anios = [x for x in anios if x <= este]
+            del_nombre = [int(x) for x in re.findall(r"(?<!\d)(1[89]\d\d|20\d\d)(?!\d)", escrito) if int(x) <= este]
+            if del_nombre and max(del_nombre) < este - antiguedad:
+                continue      # "Santos FC 1912" es de 1912 aunque la hayan subido ayer
             if (anios and max(anios) < este - antiguedad) or (not mujeres and re.search(otra, nombre)) or re.search(NO_ES_EL_EQUIPO, nombre):
                 continue
             vistos.add(clave)
@@ -1407,7 +1410,7 @@ def candidatos_wiki(termino, nuevas=False, dibujo=False):
                 licencia = limpiar(meta.get("LicenseShortName", {}).get("value")) or "ver la página"
                 titulo = p.get("title", "").removeprefix("File:")
                 lista.append({"tipo": "foto", "id": "wiki:" + titulo, "enlace": grande,
-                              "mini": grande.replace("/1920px-", "/640px-"), "pequeno": None,
+                              "mini": grande.replace("/1920px-", "/500px-"), "pequeno": None,
                               "persona": termino, "fecha": limpiar(meta.get("DateTimeOriginal", {}).get("value"))[:40],
                               "credito": f"{titulo} - {autor} - {licencia} - "
                                          f"{info.get('descriptionurl', '')}"})
@@ -1581,8 +1584,15 @@ def miniatura(c):
     try:
         if c.get("mini"):
             r = requests.get(c["mini"], headers=CABECERA, timeout=30)
+            # Wikimedia solo entrega tamaños fijos (500, 960, 1280, 1920): pidiendo 640 se perdían TODAS las fotos grandes
+            if r.status_code == 429:
+                time.sleep(3)
+                r = requests.get(c["mini"], headers=CABECERA, timeout=30)
+            if r.status_code != 200 and c["tipo"] == "foto" and c.get("enlace") and c["enlace"] != c["mini"]:
+                r = requests.get(c["enlace"], headers=CABECERA, timeout=60)
             if r.status_code == 200 and len(r.content) > 500:
                 return r.content
+            print("   No bajó la miniatura:", r.status_code, str(c["id"])[:80])
         if c["tipo"] == "video" and c.get("pequeno"):
             salida = subprocess.run(
                 ["ffmpeg", "-loglevel", "error", "-ss", "1", "-i", c["pequeno"],
@@ -2001,6 +2011,10 @@ def mosaico(imagenes):
     return salida.getvalue()
 
 
+FAMOSOS = ("uribe", "petro ", "gustavo petro", "ivan duque", "juan manuel santos", "ernesto samper", "pastrana", "cesar gaviria", "trump", "biden", "obama", "putin",
+           "maduro", "hugo chavez", "fidel castro", "zelensk", "milei", "bukele", "bolsonaro", "lula ", "netanyahu", "macron", "pablo escobar")
+
+
 def revisar_fotos(parte, lista):
     # 1. CLIP descarta las que no son del tema.  2. Groq da el visto bueno final.
     # Gemini no se usa aquí: su cupo se guarda para el guion y la voz
@@ -2047,6 +2061,14 @@ def revisar_fotos(parte, lista):
         "personas hablando a cámara o avatares. "
         "Devuelve solo un JSON así: {\"buenas\": [1, 4]}. Si ninguna sirve: {\"buenas\": []}."
     )
+    # Un político o un famoso que la noticia no nombra no puede salir ahí (salía Uribe en una de extradiciones)
+    dicho_aqui = " ".join(palabras_de(parte["titulo"] + " " + parte["texto"]))
+    ajenos = [n for n in FAMOSOS if n not in dicho_aqui]
+    fuera = [c for c in lista if not c.get("persona") and str(c["id"]).startswith(("wiki", "openverse"))
+             and re.search(r"\b(?:" + "|".join(ajenos) + ")", " ".join(palabras_de(str(c["id"]).split(":", 1)[-1] + " " + str(c.get("credito", "")).split(" - ")[0])))]
+    if fuera:
+        print("   Personas que la noticia no nombra, fuera:", [str(c["id"])[:60] for c in fuera])
+        lista = [c for c in lista if not any(c is x for x in fuera)]
     validos, miniaturas = [], []
     with ThreadPoolExecutor(6) as grupo_bajadas:  # varias a la vez, para no demorarse
         bajadas = list(grupo_bajadas.map(miniatura, lista))
