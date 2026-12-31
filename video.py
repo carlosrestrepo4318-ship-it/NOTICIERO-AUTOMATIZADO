@@ -731,10 +731,23 @@ def es_del_equipo(titulo, equipo):
         return bool(re.search(rf"\b{re.escape(equipo['dicho'])}\b", titulo))
     if equipo.get("otro"):
         return equipo["dicho"] in titulo and bool(re.search(r"\b(?:f1|formula|grand prix|gp|race|racing|team|equipo|20\d\d|tour|cycling|ciclismo|nba|game|match|v|vs)\b", titulo))
+    titulo = titulo.replace("dos santos", " ")      # un apellido, no el Santos
     return any(x in titulo and (" " in x or re.search(DE_FUTBOL, titulo.replace(x, " "))) for x in equipo["prueba"].split(";"))
 
 
-OTRA_CATEGORIA = r"\b(?:women|womens|woman|femenin[oa]|feminin[oa]?|ladies|frauen|girls|u ?\d\d|sub ?\d\d|under|youth|academy|juvenil|reserves|castilla|b team|futsal|basket\w*|baloncesto|logo|escudo|crest|badge|kit|map)\b"
+OTRA_CATEGORIA = r"\b(?:women|womens|woman|uwcl|wsl|nwsl|eds|femenin[oa]|feminin[oa]?|ladies|frauen|girls|u ?\d\d|sub ?\d\d|under|youth|academy|juvenil|reserves|castilla|b team|futsal|basket\w*|baloncesto|logo|escudo|crest|badge|kit|map)\b"
+
+
+def de_otro_club(titulo, equipo):
+    # El nombre del archivo habla de un partido o de un club, y no es el de la noticia
+    if any(x in titulo for x in equipo["prueba"].split(";")) or equipo["dicho"].split()[0] in titulo.split():
+        return False
+    return bool(re.search(r"\b(?:vs?|versus|x|fc|cf|sc)\b", titulo)) or \
+        any(len(x) > 6 and x in titulo for _, _, prueba in EQUIPOS for x in prueba.split(";"))
+
+
+# Fotos que dicen el nombre del equipo pero no son del equipo jugando ni entrenando
+NO_ES_EL_EQUIPO = r"\b(?:after party|party|museum|museo|statue|estatua|store|shop|tienda|mit|office|ticket|boleta|bus|transport|bandera|flag|camisetas?|iglesia|church|dressing room|tunnel|vacio|empty|contra|historia|de paraguay|de montevideo|uru|uruguay)\b"
 
 
 def equipos_de(texto, p):
@@ -742,7 +755,18 @@ def equipos_de(texto, p):
     # Apellidos y ciudades que suenan a equipo: "Vinícius Júnior", "Rafael Santos Borré", "Everton Ribeiro", "Porto Alegre", "fichajes millonarios"
     propio = re.sub(r"\b(?:Vin[ií]cius|Neymar|Sampaio|Roberto|Carlos) J[uú]nior\b|\b[A-ZÁÉÍÓÚ][a-záéíóú]+ Santos\b(?! (?:FC|Laguna))|\bSantos (?!FC|Laguna)[A-ZÁÉÍÓÚ][a-záéíóú]+|"
                     r"\bde los Santos\b|\bEverton [A-ZÁÉÍÓÚ][a-záéíóú]+|\bPorto Alegre\b|\bmillonari[oa]s?\b|\bColón de Santa Fe\b|\bprovincia de Santa Fe\b", " ", texto)
-    propio = re.sub(r"\b([Ee]l|[Aa]l|[Dd]el) Manchester\b(?! City| United)", r"\1 Manchester United", propio)
+    # "El América" a secas es el de Cali (si no hablan del de México), y "el Manchester" a secas es el United (si no vienen hablando del City).
+    # Sin artículo ("Manchester perdió") solo cuenta si la IA dijo que es un equipo: "en Manchester" es la ciudad
+    dichos_ia = {" ".join(palabras_de(e)) for e in lista_de(p.get("equipos"), str)}
+    original = " ".join(palabras_de(propio))
+    cual_manchester = "City" if "manchester city" in original and "manchester united" not in original else "United"
+    sueltos = [("manchester", "M[aá]nchester", "(?! City| United)", "Manchester " + cual_manchester)]
+    if not re.search(r"america de mexico|club america|liga mx|aguilas del america", original):
+        sueltos.append(("america", "Am[eé]rica", "(?! de Cali| Latina| del (?:Sur|Norte)| Central)", "América de Cali"))
+    for corto, escrito, sin, completo in sueltos:
+        propio = re.sub(rf"\b([Ee]l|[Aa]l|[Dd]el) {escrito}\b{sin}", rf"\1 {completo}", propio)
+        if corto in dichos_ia:
+            propio = re.sub(rf"(?<!Copa )(?<!\ben )(?<!\bEn )(?<!\bde ){escrito}\b{sin}", completo, propio)
     limpio = " ".join(palabras_de(propio))
     vistos, lista = [], []
 
@@ -769,6 +793,10 @@ def equipos_de(texto, p):
             agregar(limpio.index(nombre), nombre, e + " Formula One" if f1 else e, nombre)
             if len(lista) > antes and not re.search(r"futbol|gol(?:es)?\b|liga|delantero|copa", limpio):
                 lista[-1][1]["otro"] = "racing car on the track" if f1 else "team or athletes competing"
+    # Se busca con el nombre completo, pero sale cuando se dice como lo dijo la noticia ("el América")
+    for _, x in lista:
+        if x["dicho"] not in original and x["dicho"].split()[0] in ("america", "manchester"):
+            x["dicho"] = x["dicho"].split()[0]
     # Los equipos primero y la liga o el torneo después
     return [x for _, x in sorted(lista, key=lambda y: (y[1]["buscar"] in LIGAS, y[0]))]
 
@@ -789,7 +817,10 @@ def fotos_de_equipo(equipo, vistos, texto):
                 continue
             anios = [int(x) for x in re.findall(r"(?<!\d)(19\d\d|20\d\d)", escrito + " " + str(c.get("fecha") or ""))]
             anios = [x for x in anios if x <= este]
-            if (anios and max(anios) < este - antiguedad) or (not mujeres and re.search(otra, nombre)):
+            del_nombre = [int(x) for x in re.findall(r"(?<!\d)(1[89]\d\d|20\d\d)(?!\d)", escrito) if int(x) <= este]
+            if del_nombre and max(del_nombre) < este - antiguedad:
+                continue      # "Santos FC 1912" es de 1912 aunque la hayan subido ayer
+            if (anios and max(anios) < este - antiguedad) or (not mujeres and re.search(otra, nombre)) or re.search(NO_ES_EL_EQUIPO, nombre):
                 continue
             vistos.add(clave)
             lista.append((-(max(anios) if anios else este - 8), len(lista), {**c, "local": True}))
@@ -803,8 +834,9 @@ def fotos_de_equipo(equipo, vistos, texto):
         nombres = list(dict.fromkeys([x for x in equipo["prueba"].split(";") if len(x) > 4 and not re.search(r"^v |^x | [vx]$", x)][:2] + [buscar]))
         for nombre in nombres:
             agregar(candidatos_wiki_tema(f'intitle:"{nombre}"', nuevas=True))
-        if len(lista) < 8:
-            agregar(candidatos_wiki_tema(f'deepcat:"{buscar}"', nuevas=True), probado=True)
+        # Solo la carpeta del equipo y no las de adentro: ahí están sus exjugadores con el uniforme de otros clubes (salió el Zenit por el América)
+        carpeta = candidatos_wiki_tema(f'incategory:"{buscar}"', nuevas=True)
+        agregar([c for c in carpeta if not de_otro_club(" ".join(palabras_de(str(c["id"]).split(":", 1)[-1])), equipo)], probado=True)
         for termino in (f"{buscar} {este}", f"{buscar} {este - 1}", f"{buscar} players match", f"{buscar} fans supporters", f"hinchas {buscar}"):
             if len(lista) >= 14:
                 break
@@ -1347,10 +1379,15 @@ def candidatos_wiki(termino, nuevas=False, dibujo=False):
             "gsrsearch": f"filetype:{'drawing' if dibujo else 'bitmap'} {termino}", "gsrnamespace": 6, "gsrlimit": 50 if nuevas else 25,
             **({"gsrsort": "create_timestamp_desc"} if nuevas else {}),
             "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920}
+        directa = termino.startswith("incategory:")
+        if directa:
+            # Solo lo que está guardado en esa carpeta, sin pasar por el buscador (que se mantiene ocupado)
+            parametros = {**{k: v for k, v in parametros.items() if not k.startswith("gsr")}, "generator": "categorymembers",
+                          "gcmtitle": carpeta_wiki(termino), "gcmtype": "file", "gcmlimit": 50, "gcmsort": "timestamp", "gcmdir": "desc"}
         r = pedir_wiki(WIKI, parametros)
         if r.status_code == 200:
             datos = r.json()
-            if datos.get("error"):
+            if datos.get("error") and not directa:
                 # Ya se insistió varias veces: se busca en la carpeta que tiene ese nombre
                 fallo = True
                 parametros = {**{k: v for k, v in parametros.items() if not k.startswith("gsr")}, "generator": "categorymembers",
@@ -1373,7 +1410,7 @@ def candidatos_wiki(termino, nuevas=False, dibujo=False):
                 licencia = limpiar(meta.get("LicenseShortName", {}).get("value")) or "ver la página"
                 titulo = p.get("title", "").removeprefix("File:")
                 lista.append({"tipo": "foto", "id": "wiki:" + titulo, "enlace": grande,
-                              "mini": grande.replace("/1920px-", "/640px-"), "pequeno": None,
+                              "mini": grande.replace("/1920px-", "/500px-"), "pequeno": None,
                               "persona": termino, "fecha": limpiar(meta.get("DateTimeOriginal", {}).get("value"))[:40],
                               "credito": f"{titulo} - {autor} - {licencia} - "
                                          f"{info.get('descriptionurl', '')}"})
@@ -1547,8 +1584,15 @@ def miniatura(c):
     try:
         if c.get("mini"):
             r = requests.get(c["mini"], headers=CABECERA, timeout=30)
+            # Wikimedia solo entrega tamaños fijos (500, 960, 1280, 1920): pidiendo 640 se perdían TODAS las fotos grandes
+            if r.status_code == 429:
+                time.sleep(3)
+                r = requests.get(c["mini"], headers=CABECERA, timeout=30)
+            if r.status_code != 200 and c["tipo"] == "foto" and c.get("enlace") and c["enlace"] != c["mini"]:
+                r = requests.get(c["enlace"], headers=CABECERA, timeout=60)
             if r.status_code == 200 and len(r.content) > 500:
                 return r.content
+            print("   No bajó la miniatura:", r.status_code, str(c["id"])[:80])
         if c["tipo"] == "video" and c.get("pequeno"):
             salida = subprocess.run(
                 ["ffmpeg", "-loglevel", "error", "-ss", "1", "-i", c["pequeno"],
@@ -1837,7 +1881,7 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                 es_lugar = es_lugar | (gente >= sl.max(dim=1).values)
             bueno, cual = parecido[:, :len(temas)].max(dim=1)
             malo = parecido[:, len(temas):].max(dim=1).values
-        notas, ultimo_recurso = [], []
+        notas, ultimo_recurso, botadas = [], [], []
         puesto_p = len(parte.get("equipos") or [])      # el protagonista va después de los equipos o las empresas
         ajenas = 0
         for fila, (b, m, i, t) in enumerate(zip(bueno, malo, cuales, cual)):
@@ -1891,6 +1935,15 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                 extra += 0.03      # en las de Colombia van primero las que dicen ser de aquí: médicos, hospitales, soldados
             if b >= SIRVEN_MINIMO and b + extra > m:
                 (ultimo_recurso if dudosa else notas).append((float(b) + extra, i, int(t)))
+            elif validos[i].get("equipo") and origen is not None and origen < len(escenas):
+                botadas.append((float(parecido[fila, origen]) - float(m), i, origen))
+        # Un equipo no se puede quedar sin ninguna: el nombre del archivo ya prueba que son suyas, así que vuelven las dos mejores
+        for e, equipo in enumerate(parte.get("equipos") or []):
+            if not equipo.get("empresa") and not any(validos[i].get("equipo") and t == e for _, i, t in notas):
+                suyas = sorted((x for x in botadas if x[2] == e and x[0] > -0.12), reverse=True)[:2]
+                if suyas:
+                    print(f"   CLIP había botado todas las de {equipo['buscar']}: vuelven {len(suyas)}")
+                    notas += [(SIRVEN_MINIMO, i, e) for _, i, _ in suyas]
         cubiertas, ultimo_recurso = {t for _, _, t in notas}, sorted(ultimo_recurso, reverse=True)
         for x in ultimo_recurso:
             if x[2] < len(escenas) and x[2] not in cubiertas:
@@ -1958,6 +2011,10 @@ def mosaico(imagenes):
     return salida.getvalue()
 
 
+FAMOSOS = ("uribe", "petro ", "gustavo petro", "ivan duque", "juan manuel santos", "ernesto samper", "pastrana", "cesar gaviria", "trump", "biden", "obama", "putin",
+           "maduro", "hugo chavez", "fidel castro", "zelensk", "milei", "bukele", "bolsonaro", "lula ", "netanyahu", "macron", "pablo escobar")
+
+
 def revisar_fotos(parte, lista):
     # 1. CLIP descarta las que no son del tema.  2. Groq da el visto bueno final.
     # Gemini no se usa aquí: su cupo se guarda para el guion y la voz
@@ -2004,6 +2061,14 @@ def revisar_fotos(parte, lista):
         "personas hablando a cámara o avatares. "
         "Devuelve solo un JSON así: {\"buenas\": [1, 4]}. Si ninguna sirve: {\"buenas\": []}."
     )
+    # Un político o un famoso que la noticia no nombra no puede salir ahí (salía Uribe en una de extradiciones)
+    dicho_aqui = " ".join(palabras_de(parte["titulo"] + " " + parte["texto"]))
+    ajenos = [n for n in FAMOSOS if n not in dicho_aqui]
+    fuera = [c for c in lista if not c.get("persona") and str(c["id"]).startswith(("wiki", "openverse"))
+             and re.search(r"\b(?:" + "|".join(ajenos) + ")", " ".join(palabras_de(str(c["id"]).split(":", 1)[-1] + " " + str(c.get("credito", "")).split(" - ")[0])))]
+    if fuera:
+        print("   Personas que la noticia no nombra, fuera:", [str(c["id"])[:60] for c in fuera])
+        lista = [c for c in lista if not any(c is x for x in fuera)]
     validos, miniaturas = [], []
     with ThreadPoolExecutor(6) as grupo_bajadas:  # varias a la vez, para no demorarse
         bajadas = list(grupo_bajadas.map(miniatura, lista))
@@ -2038,10 +2103,11 @@ def revisar_fotos(parte, lista):
                 elegidas += numeros_buenos(datos, grupo)
         if contesto:
             print(f"Groq aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
-            # Cada equipo del que se habla tiene que verse: si Groq botó todas las suyas, se dejan las dos mejores que aprobó CLIP
+            # Cada equipo del que se habla tiene que verse: si Groq dejó menos de dos suyas, se completan con las mejores que aprobó CLIP
             for e, equipo in enumerate(parte.get("equipos") or []):
-                if not equipo.get("empresa") and not any(c.get("equipo") and c.get("origen") == e for c in elegidas):
-                    suyas = [c for c in validos if c.get("equipo") and c.get("origen") == e][:2]
+                faltan = (1 if equipo.get("buscar") in LIGAS else 2) - sum(bool(c.get("equipo")) and c.get("origen") == e for c in elegidas)
+                if not equipo.get("empresa") and faltan > 0:
+                    suyas = [c for c in validos if c.get("equipo") and c.get("origen") == e and not any(c is x for x in elegidas)][:faltan]
                     if suyas:
                         print(f"   Dejo {len(suyas)} de {equipo['buscar']}, que tiene que verse")
                         elegidas += suyas
@@ -2128,6 +2194,13 @@ def fotos_de_persona(nombre, pista, cargo=""):
     if lista:
         return [{**c, "persona": nombre} for c in lista]
     lista = foto_de_wikipedia(nombre, pista)
+    # Hay pueblos y estaciones que se llaman como una persona: por el técnico Lucas González salió una iglesia
+    if re.search(r"\b(?:es|fue|is|was|e|est|ist) (?:una?|la|el|the|an?|uma?|une?|eine?) (?:\w+ ){0,3}?(?:localidad|municipio|comuna|pueblo|ciudad|distrito|barrio|estacion|aldea|"
+                 r"parroquia|corregimiento|vereda|calle|escuela|town|village|municipality|city|station|district|neighborhood)\b", sin_tildes(quien_es.get(nombre, ""))[:300]) or \
+            any(re.search(r"\b(?:parroquia|iglesia|capilla|catedral|templo|church|plaza|calle|estacion|station|mapa|map|escudo)\b", " ".join(palabras_de(str(c["id"])))) for c in lista):
+        print(f"   OJO: el {nombre} de Wikipedia no es una persona, no uso esa foto:", [str(c["id"])[:60] for c in lista])
+        lista = []
+        quien_es.pop(nombre, None)
     # Primero manda el cargo que dice la noticia; la pista de la IA solo si no hay cargo
     if es_otra_persona(nombre, cargo if oficios_en(cargo) else f"{cargo} {pista}"):
         print(f"   OJO: el {nombre} de Wikipedia es otra persona ({quien_es[nombre][:90]}...): no uso esas fotos")
@@ -2609,13 +2682,18 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
                     if momento is not None:
                         momentos[opcion] = max(0.0, momento - inicio)
                     return
-    if parte.get("lugar") and cantidad > 1:
+    # Los equipos de los que se habla tienen su puesto apartado: antes el mapa, las personas y las banderas los dejaban por fuera
+    con_foto = {c.get("escena") for c in aprobados if c.get("equipo") and not c.get("persona") and (c["tipo"], c["id"]) not in usados}
+    apartados = sum(e in con_foto for e, x in enumerate(parte.get("equipos") or []) if not x.get("empresa") and x.get("buscar") not in LIGAS)
+    apartados = min(apartados, max(1, cantidad // 2)) if cantidad > 1 else 0
+    gente = len({c["persona"] for c in aprobados if c.get("persona") and (c["tipo"], c["id"]) not in usados})
+    if parte.get("lugar") and cantidad > 1 and (not apartados or cantidad - apartados > gente):
         mapa = crear_mapa(parte["lugar"], f"mapa_{indice:02d}.jpg")
         if mapa:
             sitio = parte["lugar"].split(",")[0]
             poner(momento_de(sitio, parte, segundo, antes, inicio, largo), mapa)
     for c in aprobados:
-        if c.get("persona") and c["persona"] not in vistas and (c["tipo"], c["id"]) not in usados and len(plan) < cantidad - (cantidad > 3):
+        if c.get("persona") and c["persona"] not in vistas and (c["tipo"], c["id"]) not in usados and len(plan) < cantidad - max(apartados, cantidad > 3):
             vistas.add(c["persona"])
             poner(momento_de(c["persona"], parte, segundo, antes, inicio, largo), c)
     # Personas sin foto libre: nada de muñequitos con el nombre (Carlos los quitó el 22 de diciembre); sigue la imagen de la noticia
@@ -2628,10 +2706,10 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
         otra = next((c for c in aprobados if c.get("persona") == quien and (c["tipo"], c["id"]) not in usados
                      and not any(c is x for x in plan.values())), None)
         cuando = next((momentos[k] for k, x in plan.items() if isinstance(x, dict) and x.get("persona") == quien and k in momentos), None)
-        if otra and cuando is not None and cuando + 7 < largo and len(plan) < cantidad - 1 and not any(cuando < m < cuando + 7 for m in momentos.values()):
+        if otra and cuando is not None and cuando + 7 < largo and len(plan) < cantidad - max(apartados, 1) and not any(cuando < m < cuando + 7 for m in momentos.values()):
             poner(inicio + cuando + 4, otra)
     for n, b in enumerate(parte.get("banderas") or []):
-        if len(plan) < cantidad - 1:
+        if len(plan) < cantidad - max(apartados, 1):
             archivo = toma_bandera(str(b["codigo"]), f"bandera_{indice:02d}_{n}.jpg")
             if archivo:
                 poner(momento_de(str(b.get("palabra") or ""), parte, segundo, antes, inicio, largo), archivo)
@@ -2723,6 +2801,15 @@ def material_de_toma(numero, aprobados, parte, k):
                 if archivo:
                     print(f"Toma {numero}: foto real de '{c['persona']}'")
                     return "foto", archivo
+    # En deportes, primero lo que es de verdad de los equipos de la noticia, y el fútbol de banco de imágenes solo si ya no queda
+    if not (parte.get("equipos") or [{"empresa": True}])[0].get("empresa"):
+        aprobados = sorted(aprobados, key=lambda c: not c.get("equipo"))
+        for c in aprobados:
+            if c.get("equipo") and (c["tipo"], c["id"]) not in usados and (parte["equipos"][c.get("origen") or 0]).get("buscar") not in LIGAS:
+                archivo = bajar(numero, c)
+                if archivo:
+                    print(f"Toma {numero}: {c['tipo']} del equipo | {str(c['id'])[:70]}")
+                    return c["tipo"], archivo
     preferido = "video" if k % 2 == 0 else "foto"
     orden = (preferido, "foto" if preferido == "video" else "video")
     for tipo in orden:
