@@ -39,7 +39,7 @@ MODELOS_GEMINI = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro
 
 
 # ---------- Límite de esperas: para que el noticiero nunca se demore horas ----------
-MINUTOS_MAX_IA = 32          # pasado este tiempo ya no se le pregunta más a la IA
+MINUTOS_MAX_IA = 50          # pasado este tiempo ya no se le pregunta más a la IA
 INICIO = time.time()
 agotados = set()             # modelos que ya no tienen cupo hoy: no se vuelven a llamar
 
@@ -120,26 +120,37 @@ def elegir_groq(preferidos):
     return orden_groq(preferidos, preferidos is MODELOS_GROQ_VISTA)[0]
 
 
-groq_ritmo = {}      # modelo -> (cuándo, tokens que quedaban, tokens por minuto, lo que gastó el último pedido)
+groq_ritmo = {}      # modelo -> (cuándo, tokens gastados en el último minuto, tokens por minuto, lo que cuesta un pedido)
+LIMITE_GROQ = 7000   # tokens de entrada por minuto que deja Groq gratis; si cambia, se aprende del aviso de Groq
 
 
 def esperar_turno_groq(modelo, vista):
-    # Groq deja unos 8.000 tokens por minuto. Se espera lo justo ANTES de preguntar, en vez de chocar y perder el turno
-    if modelo not in groq_ritmo:
+    # Se espera lo justo ANTES de preguntar, en vez de chocar con el límite y perder el turno
+    if modelo not in groq_ritmo or not vista:
         return
-    cuando, quedan, limite, gasto = groq_ritmo[modelo]
-    quedan = min(limite, quedan + limite * (time.time() - cuando) / 60)
-    falta = min(gasto * 1.1, limite * 0.95) - quedan
-    if vista and falta > 0:
-        time.sleep(min(60, falta / limite * 60 + 1))
+    cuando, gastado, limite, cuesta = groq_ritmo[modelo]
+    gastado = max(0, gastado - limite * (time.time() - cuando) / 60)
+    sobra = gastado + min(cuesta * 1.05, limite * 0.95) - limite * 0.97
+    if sobra > 0:
+        time.sleep(min(60, sobra / limite * 60 + 1))
 
 
 def anotar_ritmo_groq(modelo, r):
+    cuando, gastado, limite, cuesta = groq_ritmo.get(modelo, (time.time(), 0, LIMITE_GROQ, 0))
+    gastado = max(0, gastado - limite * (time.time() - cuando) / 60)
     try:
-        quedan, limite = (float(r.headers[f"x-ratelimit-{x}-tokens"]) for x in ("remaining", "limit"))
-        gasto = float((r.json().get("usage") or {}).get("total_tokens") or 3500)
-        groq_ritmo[modelo] = (time.time(), quedan, limite, max(gasto, groq_ritmo.get(modelo, (0, 0, 0, 0))[3]))
-    except (KeyError, ValueError, TypeError, AttributeError):
+        if r.status_code == 429:
+            # "Limit 7000, Used 5659, Requested 3100": Groq mismo dice cuánto deja, cuánto va y cuánto cuesta el pedido
+            dice = {k.lower(): float(v) for k, v in re.findall(r"(Limit|Used|Requested) (\d+)", r.text)}
+            if "per minute" not in r.text or not dice.get("limit"):
+                return
+            limite, gastado, cuesta = dice["limit"], dice.get("used", gastado), max(cuesta, dice.get("requested", 0))
+        else:
+            uso = r.json().get("usage") or {}
+            este = float(uso.get("prompt_tokens") or uso.get("total_tokens") or 3500)
+            gastado, cuesta = gastado + este, max(cuesta, este)
+        groq_ritmo[modelo] = (time.time(), gastado, limite, cuesta)
+    except (ValueError, TypeError, AttributeError):
         pass
 
 
@@ -149,7 +160,7 @@ def preguntar_groq(contenido, vista=False):
         return None
     orden = orden_groq(MODELOS_GROQ_VISTA if vista else MODELOS_GROQ_TEXTO, vista)
     sin_pensar = vista
-    for intento in range(3):
+    for intento in range(5 if vista else 3):
         orden = [m for m in orden if m not in agotados]
         if not orden or not queda_tiempo():
             return None
@@ -181,7 +192,9 @@ def preguntar_groq(contenido, vista=False):
                         print("Groq mandó un JSON mal hecho, pruebo otra vez:", error)
                 time.sleep(5)
                 continue
-            print(f"Groq ({modelo}) respondió", r.status_code, r.text[:200])
+            print(f"Groq ({modelo}) respondió", r.status_code, r.text[:330])
+            if vista and r.status_code == 429:
+                anotar_ritmo_groq(modelo, r)
             if r.status_code in (401, 403) and "model" not in r.text.lower():
                 agotados.update(orden)
                 return None
@@ -548,15 +561,32 @@ PROTAGONISTAS = (
     (r"robots?", "real robot machine", "robot industrial", "robot"), (r"satelites?", "satellite in orbit", "satélite artificial", "satellite"))
 
 
+def es_nombre_propio(palabra, titulo, p):
+    # "Papa León XIV", "Nicolás León" o "alias Tigre" no son animales
+    palabra = sin_tildes(palabra)
+    if any(palabra in sin_tildes(str(x.get("nombre") or "")).split() for x in lista_de(p.get("personas"))):
+        return True
+    palabras = re.findall(r"\w+", titulo)
+    for n, w in enumerate(palabras):
+        if sin_tildes(w) == palabra and w[:1].isupper() and not titulo.isupper():
+            if n > 0 or (len(palabras) > 1 and palabras[1][:1].isupper()):
+                return True
+    return False
+
+
 def escena_protagonista(titulo, texto, p, escenas):
     # Devuelve las escenas con el protagonista de primero, y si está (un animal o un objeto se muestra aunque la foto no sea de ese país)
     prota = p.get("protagonista") if isinstance(p.get("protagonista"), dict) else {}
+    if str(prota.get("tipo")).lower() == "animal" and es_nombre_propio(str(prota.get("palabra") or ""), titulo, p):
+        prota = {}
     if not (prota.get("ver") and str(prota.get("tipo")).lower() in ("animal", "objeto")):
         prota = {}
         # En deportes no: Leones, Tigres, Jaguares o Tiburones son equipos
         for patron, ver, archivo, stock in (() if str(p.get("seccion")).startswith("deportes") else PROTAGONISTAS):
             # Solo si está en el titular: ahí es de lo que trata la noticia
             m = re.search(rf"\b(?:{patron})\b", sin_tildes(titulo))
+            if m and es_nombre_propio(m.group(0).split()[0], titulo, p):
+                continue
             dicha = m and next((w for w in texto.split() if re.fullmatch(patron.split(" polar")[0].split(" de ")[0],
                                                                          sin_tildes(w).strip('.,;:"()'))), None)
             if m:
@@ -1245,6 +1275,16 @@ def candidatos(tipo, termino):
 
 
 ultima_wiki, wiki_bloqueos, wiki_descanso = 0.0, 0, 0.0
+wiki_paciencia = 600.0       # segundos que se pueden gastar en todo el video esperando a que el buscador de Wikimedia se desocupe
+
+
+def wiki_ocupado(r):
+    # Wikimedia a veces contesta "bien" pero con un error adentro ("Search is currently too busy")
+    try:
+        error = r.json().get("error") or {}
+        return bool(re.search(r"busy|ratelimit|maxlag|timed? ?out|try again", f"{error.get('code')} {error.get('info')}".lower())) if error else False
+    except Exception:
+        return False
 
 
 class SinWiki:
@@ -1257,7 +1297,7 @@ class SinWiki:
 def pedir_wiki(direccion, parametros):
     # Una pregunta por segundo. Si Wikimedia frena, se espera poco y se sigue con los otros bancos:
     # nunca se queda pegado esperando
-    global ultima_wiki, wiki_bloqueos, wiki_descanso
+    global ultima_wiki, wiki_bloqueos, wiki_descanso, wiki_paciencia
     if time.time() < wiki_descanso:
         return SinWiki()
     r = SinWiki()
@@ -1267,6 +1307,13 @@ def pedir_wiki(direccion, parametros):
         ultima_wiki = time.time()
         if r.status_code != 429:
             wiki_bloqueos = 0
+            for espera in (3, 7, 12):
+                if r.status_code != 200 or not wiki_ocupado(r) or wiki_paciencia < espera:
+                    break
+                wiki_paciencia -= espera
+                time.sleep(espera)
+                r = requests.get(direccion, headers=CABECERA, timeout=20, params=parametros)
+                ultima_wiki = time.time()
             return r
         if intento == 0:
             time.sleep(5)
@@ -1274,6 +1321,18 @@ def pedir_wiki(direccion, parametros):
     wiki_descanso = time.time() + min(90, 20 * wiki_bloqueos)
     print(f"Wikimedia pide bajar el ritmo: descanso {min(90, 20 * wiki_bloqueos)} s y sigo con otros bancos")
     return r
+
+
+# Cómo se llama en Wikimedia la carpeta de algunas búsquedas
+CARPETAS_WIKI = {"colombian army soldiers": "National Army of Colombia", "ejercito nacional de colombia soldados": "National Army of Colombia",
+                 "colombian soldiers": "National Army of Colombia", "policia nacional de colombia": "National Police of Colombia",
+                 "colombian national police": "National Police of Colombia"}
+
+
+def carpeta_wiki(termino):
+    # Si el buscador está ocupado, se abre la carpeta que se llama igual: eso no pasa por el buscador
+    nombre = re.sub(r"\s+", " ", re.sub(r'\b\w+:|"', " ", termino)).strip()
+    return "Category:" + CARPETAS_WIKI.get(sin_tildes(nombre), nombre[:1].upper() + nombre[1:])
 
 
 def candidatos_wiki(termino, nuevas=False, dibujo=False):
@@ -1292,11 +1351,13 @@ def candidatos_wiki(termino, nuevas=False, dibujo=False):
         if r.status_code == 200:
             datos = r.json()
             if datos.get("error"):
-                # Wikimedia a veces contesta "bien" pero con un error adentro: antes eso se tomaba como "no hay fotos"
-                print("Wikimedia no pudo buscar:", termino, "|", str(datos["error"].get("info") or datos["error"])[:120])
-                time.sleep(4)
+                # Ya se insistió varias veces: se busca en la carpeta que tiene ese nombre
+                fallo = True
+                parametros = {**{k: v for k, v in parametros.items() if not k.startswith("gsr")}, "generator": "categorymembers",
+                              "gcmtitle": carpeta_wiki(termino), "gcmtype": "file", "gcmlimit": 50, "gcmsort": "timestamp", "gcmdir": "desc"}
+                error = str(datos["error"].get("info") or datos["error"])[:60]
                 datos = pedir_wiki(WIKI, parametros).json()
-                fallo = bool(datos.get("error")) or not datos
+                print(f"Wikimedia no pudo buscar: {termino} | {error} | en su carpeta hay {len(datos.get('query', {}).get('pages', {}))}")
             paginas = datos.get("query", {}).get("pages", {})
             for p in sorted(paginas.values(), key=lambda x: x.get("index", 99)):
                 info = (p.get("imageinfo") or [{}])[0]
@@ -2669,7 +2730,7 @@ def material_de_toma(numero, aprobados, parte, k):
             if c["tipo"] == tipo and (c["tipo"], c["id"]) not in usados:
                 archivo = bajar(numero, c)
                 if archivo:
-                    print(f"Toma {numero}: {tipo} aprobado")
+                    print(f"Toma {numero}: {tipo} aprobado | {str(c['id'])[:70]}")
                     return tipo, archivo
     return "color", None
 
@@ -4363,7 +4424,7 @@ def principal():
                         print("Sin otra foto, va una de la noticia:", plan.pop(k)["persona"])
                 if archivo and isinstance(plan.get(k), dict):
                     persona = plan[k].get("persona")
-                    print(f"Toma {numero}: '{persona or parte['escenas'][plan[k]['escena']]}' cuando se nombra")
+                    print(f"Toma {numero}: '{persona or parte['escenas'][plan[k]['escena']]}' cuando se nombra | {str(plan[k].get('id'))[:70]}")
                     tipo, credito = plan[k]["tipo"], plan[k].get("credito", "")
                     if parte.get("cargos", {}).get(persona):
                         capa_toma = con_letrero(capa, persona, parte["cargos"][persona],
