@@ -1,0 +1,28 @@
+name: revision corta de fotos
+on:
+  push:
+    branches: [arreglo-fotos-equipos]
+    paths: ["diag/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  mirar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.12"}
+      - run: pip install -q feedparser requests pillow && sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+      - name: hoja del video
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          ID=$(cat diag/corrida.txt)
+          if [ -n "$ID" ]; then
+            gh run download $ID -R ${{ github.repository }} -n noticiero -D ant
+            ffmpeg -loglevel error -i ant/noticiero.mp4 -vf "fps=1/4,scale=300:-2,drawtext=text='%{pts\:hms}':fontsize=22:fontcolor=yellow:box=1:boxcolor=black,tile=6x9" -q:v 6 hoja_%02d.jpg
+            for f in hoja_*.jpg; do echo "IMG $f"; base64 -w 4000 $f | sed 's/^/B64 /'; done
+          fi
+      - name: equipos
+        run: python -u diag/equipos.py
