@@ -25,4 +25,4 @@ jobs:
             for f in hoja_*.jpg; do echo "IMG $f"; base64 -w 4000 $f | sed 's/^/B64 /'; done
           fi
       - name: equipos
-        run: python -u diag/equipos.py
+        run: python -u diag/tam.py
