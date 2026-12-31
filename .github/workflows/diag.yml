@@ -1,17 +1,38 @@
-name: hoja de imagenes
+name: prueba con hoja de imagenes
 on:
   push:
     branches: [arreglo-fotos-equipos]
     paths: ["diag/**"]
-permissions: {contents: read, actions: read}
+permissions:
+  contents: read
+  actions: read
 jobs:
-  ver:
+  probar:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.12"}
+      - run: pip install -q feedparser requests pillow && sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
       - env: {GH_TOKEN: "${{ github.token }}"}
         run: |
-          pip install -q pillow; sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg >/dev/null
           gh run download $(cat diag/corrida.txt) -R ${{ github.repository }} -n noticiero -D ant
-          python diag/hojas.py ant/noticiero.mp4
+          cp ant/guion.txt ant/noticiero.mp3 .
+      - name: armar el video (sin Groq, para no gastar el cupo del de mañana)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          GROQ_API_KEY: ""
+        run: python -u video.py
+      - uses: actions/upload-artifact@v5
+        with:
+          name: noticiero
+          path: |
+            noticiero.mp4
+            guion.txt
+            noticiero.mp3
+            miniatura.jpg
+      - name: hojas
+        run: python diag/hojas.py noticiero.mp4
