@@ -742,7 +742,18 @@ def equipos_de(texto, p):
     # Apellidos y ciudades que suenan a equipo: "Vinícius Júnior", "Rafael Santos Borré", "Everton Ribeiro", "Porto Alegre", "fichajes millonarios"
     propio = re.sub(r"\b(?:Vin[ií]cius|Neymar|Sampaio|Roberto|Carlos) J[uú]nior\b|\b[A-ZÁÉÍÓÚ][a-záéíóú]+ Santos\b(?! (?:FC|Laguna))|\bSantos (?!FC|Laguna)[A-ZÁÉÍÓÚ][a-záéíóú]+|"
                     r"\bde los Santos\b|\bEverton [A-ZÁÉÍÓÚ][a-záéíóú]+|\bPorto Alegre\b|\bmillonari[oa]s?\b|\bColón de Santa Fe\b|\bprovincia de Santa Fe\b", " ", texto)
-    propio = re.sub(r"\b([Ee]l|[Aa]l|[Dd]el) Manchester\b(?! City| United)", r"\1 Manchester United", propio)
+    # "El América" a secas es el de Cali (si no hablan del de México), y "el Manchester" a secas es el United (si no vienen hablando del City).
+    # Sin artículo ("Manchester perdió") solo cuenta si la IA dijo que es un equipo: "en Manchester" es la ciudad
+    dichos_ia = {" ".join(palabras_de(e)) for e in lista_de(p.get("equipos"), str)}
+    original = " ".join(palabras_de(propio))
+    cual_manchester = "City" if "manchester city" in original and "manchester united" not in original else "United"
+    sueltos = [("manchester", "M[aá]nchester", "(?! City| United)", "Manchester " + cual_manchester)]
+    if not re.search(r"america de mexico|club america|liga mx|aguilas del america", original):
+        sueltos.append(("america", "Am[eé]rica", "(?! de Cali| Latina| del (?:Sur|Norte)| Central)", "América de Cali"))
+    for corto, escrito, sin, completo in sueltos:
+        propio = re.sub(rf"\b([Ee]l|[Aa]l|[Dd]el) {escrito}\b{sin}", rf"\1 {completo}", propio)
+        if corto in dichos_ia:
+            propio = re.sub(rf"(?<!Copa )(?<!\ben )(?<!\bEn )(?<!\bde ){escrito}\b{sin}", completo, propio)
     limpio = " ".join(palabras_de(propio))
     vistos, lista = [], []
 
@@ -769,6 +780,10 @@ def equipos_de(texto, p):
             agregar(limpio.index(nombre), nombre, e + " Formula One" if f1 else e, nombre)
             if len(lista) > antes and not re.search(r"futbol|gol(?:es)?\b|liga|delantero|copa", limpio):
                 lista[-1][1]["otro"] = "racing car on the track" if f1 else "team or athletes competing"
+    # Se busca con el nombre completo, pero sale cuando se dice como lo dijo la noticia ("el América")
+    for _, x in lista:
+        if x["dicho"] not in original and x["dicho"].split()[0] in ("america", "manchester"):
+            x["dicho"] = x["dicho"].split()[0]
     # Los equipos primero y la liga o el torneo después
     return [x for _, x in sorted(lista, key=lambda y: (y[1]["buscar"] in LIGAS, y[0]))]
 
@@ -1837,7 +1852,7 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                 es_lugar = es_lugar | (gente >= sl.max(dim=1).values)
             bueno, cual = parecido[:, :len(temas)].max(dim=1)
             malo = parecido[:, len(temas):].max(dim=1).values
-        notas, ultimo_recurso = [], []
+        notas, ultimo_recurso, botadas = [], [], []
         puesto_p = len(parte.get("equipos") or [])      # el protagonista va después de los equipos o las empresas
         ajenas = 0
         for fila, (b, m, i, t) in enumerate(zip(bueno, malo, cuales, cual)):
@@ -1891,6 +1906,15 @@ def filtrar_con_clip(parte, validos, miniaturas, maximo=16):
                 extra += 0.03      # en las de Colombia van primero las que dicen ser de aquí: médicos, hospitales, soldados
             if b >= SIRVEN_MINIMO and b + extra > m:
                 (ultimo_recurso if dudosa else notas).append((float(b) + extra, i, int(t)))
+            elif validos[i].get("equipo") and origen is not None and origen < len(escenas):
+                botadas.append((float(parecido[fila, origen]) - float(m), i, origen))
+        # Un equipo no se puede quedar sin ninguna: el nombre del archivo ya prueba que son suyas, así que vuelven las dos mejores
+        for e, equipo in enumerate(parte.get("equipos") or []):
+            if not equipo.get("empresa") and not any(validos[i].get("equipo") and t == e for _, i, t in notas):
+                suyas = sorted((x for x in botadas if x[2] == e and x[0] > -0.12), reverse=True)[:2]
+                if suyas:
+                    print(f"   CLIP había botado todas las de {equipo['buscar']}: vuelven {len(suyas)}")
+                    notas += [(SIRVEN_MINIMO, i, e) for _, i, _ in suyas]
         cubiertas, ultimo_recurso = {t for _, _, t in notas}, sorted(ultimo_recurso, reverse=True)
         for x in ultimo_recurso:
             if x[2] < len(escenas) and x[2] not in cubiertas:
@@ -2038,10 +2062,11 @@ def revisar_fotos(parte, lista):
                 elegidas += numeros_buenos(datos, grupo)
         if contesto:
             print(f"Groq aprobó {len(elegidas)} de {len(validos)} para: {parte['titulo']}")
-            # Cada equipo del que se habla tiene que verse: si Groq botó todas las suyas, se dejan las dos mejores que aprobó CLIP
+            # Cada equipo del que se habla tiene que verse: si Groq dejó menos de dos suyas, se completan con las mejores que aprobó CLIP
             for e, equipo in enumerate(parte.get("equipos") or []):
-                if not equipo.get("empresa") and not any(c.get("equipo") and c.get("origen") == e for c in elegidas):
-                    suyas = [c for c in validos if c.get("equipo") and c.get("origen") == e][:2]
+                faltan = (1 if equipo.get("buscar") in LIGAS else 2) - sum(bool(c.get("equipo")) and c.get("origen") == e for c in elegidas)
+                if not equipo.get("empresa") and faltan > 0:
+                    suyas = [c for c in validos if c.get("equipo") and c.get("origen") == e and not any(c is x for x in elegidas)][:faltan]
                     if suyas:
                         print(f"   Dejo {len(suyas)} de {equipo['buscar']}, que tiene que verse")
                         elegidas += suyas
@@ -2609,13 +2634,18 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
                     if momento is not None:
                         momentos[opcion] = max(0.0, momento - inicio)
                     return
-    if parte.get("lugar") and cantidad > 1:
+    # Los equipos de los que se habla tienen su puesto apartado: antes el mapa, las personas y las banderas los dejaban por fuera
+    con_foto = {c.get("escena") for c in aprobados if c.get("equipo") and not c.get("persona") and (c["tipo"], c["id"]) not in usados}
+    apartados = sum(e in con_foto for e, x in enumerate(parte.get("equipos") or []) if not x.get("empresa") and x.get("buscar") not in LIGAS)
+    apartados = min(apartados, max(1, cantidad // 2)) if cantidad > 1 else 0
+    gente = len({c["persona"] for c in aprobados if c.get("persona") and (c["tipo"], c["id"]) not in usados})
+    if parte.get("lugar") and cantidad > 1 and (not apartados or cantidad - apartados > gente):
         mapa = crear_mapa(parte["lugar"], f"mapa_{indice:02d}.jpg")
         if mapa:
             sitio = parte["lugar"].split(",")[0]
             poner(momento_de(sitio, parte, segundo, antes, inicio, largo), mapa)
     for c in aprobados:
-        if c.get("persona") and c["persona"] not in vistas and (c["tipo"], c["id"]) not in usados and len(plan) < cantidad - (cantidad > 3):
+        if c.get("persona") and c["persona"] not in vistas and (c["tipo"], c["id"]) not in usados and len(plan) < cantidad - max(apartados, cantidad > 3):
             vistas.add(c["persona"])
             poner(momento_de(c["persona"], parte, segundo, antes, inicio, largo), c)
     # Personas sin foto libre: nada de muñequitos con el nombre (Carlos los quitó el 22 de diciembre); sigue la imagen de la noticia
@@ -2628,10 +2658,10 @@ def planear_tomas(indice, parte, aprobados, cantidad, segundo, antes, inicio, la
         otra = next((c for c in aprobados if c.get("persona") == quien and (c["tipo"], c["id"]) not in usados
                      and not any(c is x for x in plan.values())), None)
         cuando = next((momentos[k] for k, x in plan.items() if isinstance(x, dict) and x.get("persona") == quien and k in momentos), None)
-        if otra and cuando is not None and cuando + 7 < largo and len(plan) < cantidad - 1 and not any(cuando < m < cuando + 7 for m in momentos.values()):
+        if otra and cuando is not None and cuando + 7 < largo and len(plan) < cantidad - max(apartados, 1) and not any(cuando < m < cuando + 7 for m in momentos.values()):
             poner(inicio + cuando + 4, otra)
     for n, b in enumerate(parte.get("banderas") or []):
-        if len(plan) < cantidad - 1:
+        if len(plan) < cantidad - max(apartados, 1):
             archivo = toma_bandera(str(b["codigo"]), f"bandera_{indice:02d}_{n}.jpg")
             if archivo:
                 poner(momento_de(str(b.get("palabra") or ""), parte, segundo, antes, inicio, largo), archivo)
@@ -2723,6 +2753,15 @@ def material_de_toma(numero, aprobados, parte, k):
                 if archivo:
                     print(f"Toma {numero}: foto real de '{c['persona']}'")
                     return "foto", archivo
+    # En deportes, primero lo que es de verdad de los equipos de la noticia, y el fútbol de banco de imágenes solo si ya no queda
+    if not (parte.get("equipos") or [{"empresa": True}])[0].get("empresa"):
+        aprobados = sorted(aprobados, key=lambda c: not c.get("equipo"))
+        for c in aprobados:
+            if c.get("equipo") and (c["tipo"], c["id"]) not in usados:
+                archivo = bajar(numero, c)
+                if archivo:
+                    print(f"Toma {numero}: {c['tipo']} del equipo | {str(c['id'])[:70]}")
+                    return c["tipo"], archivo
     preferido = "video" if k % 2 == 0 else "foto"
     orden = (preferido, "foto" if preferido == "video" else "video")
     for tipo in orden:
